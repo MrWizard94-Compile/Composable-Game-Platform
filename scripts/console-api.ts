@@ -7,9 +7,10 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseStrictJson } from "../src/packages/package-format.ts";
 import { validateReleasePackageDirectory } from "../src/packages/package-directory.ts";
-import { readLocalCatalog, registerStagedPackage, verifyLocalStore } from "../src/packages/local-store.ts";
-import { createProjectLock, resolveProjectLock } from "../src/packages/project-lock.ts";
+import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompositionLease, releaseCompositionLease, listCompositionLeases } from "../src/packages/local-store.ts";
+import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { validateProfile } from "../src/foundations/profile.ts";
+import { isModuleId } from "../src/foundations/manifest.ts";
 
 export type ConsoleApiOptions = {
   storeDirectory?: string;
@@ -21,6 +22,23 @@ type Config = Required<Pick<ConsoleApiOptions, "storeDirectory">> & Omit<Console
 
 const BODY_LIMIT = 16 * 1024;
 const FILE_LIMIT = 2 * 1024 * 1024;
+const SNAPSHOT_LIMIT = 32 * 1024 * 1024;
+const SESSION_CAP = 4;
+
+type LiveSession = {
+  sessionId: string;
+  leaseId: string;
+  token: string;
+  totalBytes: number;
+  modules: Array<{
+    moduleId: string;
+    version: string;
+    runtime: string;
+    artifactDigest: string;
+    manifest: unknown;
+    bytes: Uint8Array;
+  }>;
+};
 
 function within(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -46,6 +64,31 @@ function json(response: ServerResponse, status: number, value: unknown): void {
     "x-content-type-options": "nosniff",
   });
   response.end(bytes);
+}
+function raw(response: ServerResponse, body: Uint8Array, type: string): void {
+  response.writeHead(200, {
+    "content-type": type,
+    "content-length": body.byteLength,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  response.end(body);
+}
+function savePathFor(profilePath: string): string {
+  return profilePath.endsWith(".json") ? profilePath.slice(0, -".json".length) + ".save.json" : profilePath + ".save.json";
+}
+function isSaveDocument(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.some((key) => !["foundationsApi", "profileName", "fingerprint", "slices"].includes(key))) return false;
+  if (typeof record.foundationsApi !== "string" || typeof record.profileName !== "string" || typeof record.fingerprint !== "string") return false;
+  if (!Array.isArray(record.slices) || record.slices.length > 64) return false;
+  return record.slices.every((slice) => {
+    if (!slice || typeof slice !== "object" || Array.isArray(slice)) return false;
+    const row = slice as Record<string, unknown>;
+    return typeof row.moduleId === "string" && isModuleId(row.moduleId) && typeof row.version === "string" && row.version.length <= 32 && "payload" in row;
+  });
 }
 function strictFile(path: string): unknown {
   const info = lstatSync(path);
@@ -111,12 +154,17 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
   if (!parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) throw new Error("Request body must be a JSON object.");
   return parsed.value as Record<string, unknown>;
 }
-function requireLocalSameOrigin(request: IncomingMessage): void {
+function requireLoopback(request: IncomingMessage): void {
   const host = request.headers.host;
-  const origin = request.headers.origin;
-  if (!host || !origin) throw new Error("Mutating API calls require a same-origin browser request.");
+  if (!host) throw new Error("API only accepts loopback requests.");
   const hostname = host.replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1").toLowerCase();
   if (!["127.0.0.1", "localhost", "::1"].includes(hostname)) throw new Error("API only accepts loopback requests.");
+}
+function requireLocalSameOrigin(request: IncomingMessage): void {
+  requireLoopback(request);
+  const host = request.headers.host ?? "";
+  const origin = request.headers.origin;
+  if (!origin) throw new Error("Mutating API calls require a same-origin browser request.");
   let parsed: URL;
   try { parsed = new URL(origin); } catch { throw new Error("Invalid request origin."); }
   if (parsed.protocol !== "http:" || parsed.host.toLowerCase() !== host.toLowerCase()) throw new Error("Cross-origin API request refused.");
@@ -143,6 +191,7 @@ async function stagingEntries(config: Config) {
 
 export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
   const config = configOf(options);
+  const sessions = new Map<string, LiveSession>();
   return async (request: IncomingMessage, response: ServerResponse, pathname: string): Promise<void> => {
     try {
       const method = request.method ?? "GET";
@@ -173,7 +222,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         return;
       }
       if (method === "GET" && pathname === "/api/project") {
-        const profile = projectProfile(config);
+        if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
         const lockExists = !!config.lockPath && existsSync(config.lockPath);
         let lockPreview: unknown = null;
         let lockError: string | null = null;
@@ -181,10 +230,55 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           try { lockPreview = strictFile(config.lockPath); }
           catch (error) { lockError = error instanceof Error ? error.message : String(error); }
         }
+        if (!existsSync(config.profilePath)) {
+          json(response, 200, {
+            ok: true, profile: null, profilePath: config.profilePath, lockPath: config.lockPath ?? null,
+            lockExists, lockPreview, lockError,
+          });
+          return;
+        }
+        const profile = projectProfile(config);
         json(response, 200, {
           ok: true, profile, profilePath: config.profilePath, lockPath: config.lockPath ?? null,
           lockExists, lockPreview, lockError,
         });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/project/game-save") {
+        if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+        const path = savePathFor(config.profilePath);
+        if (within(config.storeDirectory, path)) throw new Error("Game save must not be stored inside the content store.");
+        if (!existsSync(path)) {
+          json(response, 200, { ok: true, exists: false, document: null, path });
+          return;
+        }
+        json(response, 200, { ok: true, exists: true, document: strictFile(path), path });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/project/leases") {
+        const leases = await listCompositionLeases(config.storeDirectory);
+        json(response, 200, {
+          ok: true,
+          sessions: [...sessions.values()].map((item) => ({
+            sessionId: item.sessionId,
+            totalBytes: item.totalBytes,
+            modules: item.modules.length,
+          })),
+          leases,
+        });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/project/session/artifact") {
+        requireLoopback(request);
+        const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+        const sessionId = requestUrl.searchParams.get("session") ?? "";
+        const moduleId = requestUrl.searchParams.get("module") ?? "";
+        const session = sessions.get(sessionId);
+        if (!session) throw new Error("Stored session does not exist.");
+        const module = session.modules.find((item) => item.moduleId === moduleId);
+        if (!module) throw new Error("That module is not in this stored session.");
+        const type = module.runtime === "wasm-core" ? "application/wasm" : "text/javascript; charset=utf-8";
+        raw(response, module.bytes, type);
         return;
       }
       if (method === "GET" && pathname === "/api/project/resolve") {
@@ -193,6 +287,20 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           ok: true, profileId: result.lock.profileId,
           modules: result.modules.map((item) => ({ ...item.entry, verified: true })),
         });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/project/session/release") {
+        requireLoopback(request);
+        const body = await requestBody(request);
+        if (typeof body.sessionId !== "string" || body.sessionId.length < 16) throw new Error("A stored session id is required.");
+        const session = sessions.get(body.sessionId);
+        if (!session) {
+          json(response, 200, { ok: true, released: false });
+          return;
+        }
+        const released = await releaseCompositionLease(config.storeDirectory, session.leaseId, session.token);
+        sessions.delete(body.sessionId);
+        json(response, 200, { ok: true, released: released.released });
         return;
       }
       if (method === "POST") {
@@ -218,6 +326,62 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           }
           const result = await registerStagedPackage(stagedPath, config.storeDirectory);
           json(response, 200, { ok: true, idempotent: result.idempotent, entry: result.entry });
+          return;
+        }
+        if (pathname === "/api/project/profile") {
+          if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+          const checked = validateProfile(body.profile);
+          if (!checked.ok) throw new Error("Project profile validation failed: " + checked.errors.map((item) => item.message).join("; "));
+          const mode = existsSync(config.profilePath) ? "update" : "create";
+          writeLock(config.profilePath, JSON.stringify(checked.profile, null, 2) + "\n", mode);
+          json(response, 200, { ok: true, mode, profile: checked.profile });
+          return;
+        }
+        if (pathname === "/api/project/game-save") {
+          if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+          const path = savePathFor(config.profilePath);
+          if (within(config.storeDirectory, path)) throw new Error("Game save must not be stored inside the content store.");
+          if (!isSaveDocument(body.document)) throw new Error("Game save must be a save document.");
+          const mode = existsSync(path) ? "update" : "create";
+          writeLock(path, JSON.stringify(body.document, null, 2) + "\n", mode);
+          json(response, 200, { ok: true, mode, path });
+          return;
+        }
+        if (pathname === "/api/project/session") {
+          if (sessions.size >= SESSION_CAP) throw new Error("Release a stored session before opening another. This console keeps at most " + SESSION_CAP + ".");
+          const snapshot = await snapshotProjectLock(config.storeDirectory, projectProfile(config), projectLock(config), SNAPSHOT_LIMIT);
+          if (snapshot.modules.length === 0) throw new Error("A stored launch needs at least one locked module.");
+          const lease = await acquireCompositionLease(config.storeDirectory, snapshot.modules.map((item) => item.entry.packageTreeDigest));
+          const sessionId = randomUUID();
+          const session: LiveSession = {
+            sessionId,
+            leaseId: lease.leaseId,
+            token: lease.token,
+            totalBytes: snapshot.totalBytes,
+            modules: snapshot.modules.map((item) => ({
+              moduleId: item.entry.moduleId,
+              version: item.entry.version,
+              runtime: item.entry.runtime,
+              artifactDigest: item.entry.artifactDigest,
+              manifest: item.manifest,
+              bytes: item.artifactBytes,
+            })),
+          };
+          sessions.set(sessionId, session);
+          json(response, 200, {
+            ok: true,
+            sessionId,
+            totalBytes: session.totalBytes,
+            byteLimit: SNAPSHOT_LIMIT,
+            modules: session.modules.map((item) => ({
+              moduleId: item.moduleId,
+              version: item.version,
+              runtime: item.runtime,
+              artifactDigest: item.artifactDigest,
+              byteLength: item.bytes.byteLength,
+              manifest: item.manifest,
+            })),
+          });
           return;
         }
       }

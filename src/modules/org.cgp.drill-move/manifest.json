@@ -1,0 +1,14 @@
+{
+  "moduleId": "org.cgp.drill-move",
+  "name": "Gate Drill Motion",
+  "description": "Moves the runner one orthogonal cell. The pit loses and the gate wins.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "requires": [
+    { "capability": "sim.core", "version": "^1.0.0" },
+    { "capability": "drill.core", "version": "^1.0.0" }
+  ],
+  "connectsTo": [{ "slot": "sim.systems", "contract": "sim.systems/1" }],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

@@ -129,7 +129,9 @@ try {
 
   await page.getByRole("button", { name: "Verify & resolve lock" }).click();
   await page.getByText("Project lock verified. 2 packages resolved by exact identity.").waitFor();
-  const resolvedRows = page.locator(".data-table tbody tr");
+  const resolvedRows = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "Verified lock resolution" }),
+  }).locator(".data-table tbody tr");
   assert.equal(await resolvedRows.count(), 2);
   assert.equal(await resolvedRows.filter({ hasText: "Bytes verified" }).count(), 2);
 

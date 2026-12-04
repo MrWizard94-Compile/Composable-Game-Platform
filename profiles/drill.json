@@ -1,0 +1,14 @@
+{
+  "profileId": "org.cgp.drill",
+  "name": "Gate Drill",
+  "description": "Reach the gate. Do not step on the pit.",
+  "modules": [
+    { "moduleId": "org.cgp.sim-core", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-ledger", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-bound", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-witness", "version": "1.0.0" },
+    { "moduleId": "org.cgp.drill-core", "version": "1.0.0" },
+    { "moduleId": "org.cgp.drill-move", "version": "1.0.0" },
+    { "moduleId": "org.cgp.present-tone", "version": "1.0.0" }
+  ]
+}

@@ -42,6 +42,7 @@
     "scripts/serve-console.ts",
     "scripts/check-console.ts",
     "scripts/check-lantern.ts",
+    "scripts/check-studio.ts",
     "scripts/console-api.ts",
     "scripts/create-project-lock.ts",
     "scripts/check-project-lock.ts",

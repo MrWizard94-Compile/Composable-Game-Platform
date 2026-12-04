@@ -5,6 +5,7 @@ import cycle from "../../profiles/cycle.json" with { type: "json" };
 import dispatch from "../../profiles/dispatch.json" with { type: "json" };
 import initFailure from "../../profiles/init-failure.json" with { type: "json" };
 import lantern from "../../profiles/lantern.json" with { type: "json" };
+import drill from "../../profiles/drill.json" with { type: "json" };
 import lanternClash from "../../profiles/lantern-clash.json" with { type: "json" };
 import lanternSilent from "../../profiles/lantern-silent.json" with { type: "json" };
 import lanternStill from "../../profiles/lantern-still.json" with { type: "json" };
@@ -26,6 +27,7 @@ export const PROFILES: { id: string; profile: CompositionProfile }[] = [
   { id: "records", profile: records },
   { id: "simulation", profile: simulation },
   { id: "lantern", profile: lantern },
+  { id: "drill", profile: drill },
   { id: "lantern-still", profile: lanternStill },
   { id: "lantern-silent", profile: lanternSilent },
   { id: "lantern-clash", profile: lanternClash },

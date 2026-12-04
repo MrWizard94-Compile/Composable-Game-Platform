@@ -5,6 +5,8 @@
  * cannot drop an entity, so collection is a move, not a deletion.
  */
 
+import { orthogonalDestination } from "./present.ts";
+
 export type Cell = { x: number; y: number };
 export type Actor = { id: string; x: number; y: number };
 export type Drive = { id: string; vx: number; vy: number };
@@ -150,18 +152,14 @@ export function stepPlayer(value: unknown): CourtProposal {
   let commands = identity(proposal.entities);
   const player = actor(proposal.entities, PLAYER_ID);
   const drive = proposal.inputs.find((item) => item.id === PLAYER_ID);
-  const orthogonal = !!drive && Math.abs(drive.vx) + Math.abs(drive.vy) === 1 && Math.abs(drive.vx) <= 1 && Math.abs(drive.vy) <= 1;
-  if (player && drive && orthogonal) {
-    const x = player.x + drive.vx;
-    const y = player.y + drive.vy;
-    if (!isBlocked(x, y)) {
-      commands = rewrite(commands, proposal.entities, PLAYER_ID, x, y);
-      for (const id of LAMP_IDS) {
-        const lamp = actor(proposal.entities, id);
-        if (lamp && lamp.x === x && lamp.y === y && lamp.x < 100) {
-          const shelf = shelfFor(id);
-          commands = rewrite(commands, proposal.entities, id, shelf.x, shelf.y);
-        }
+  const step = player && drive ? orthogonalDestination(player.x, player.y, drive.vx, drive.vy) : undefined;
+  if (player && step && !isBlocked(step.x, step.y)) {
+    commands = rewrite(commands, proposal.entities, PLAYER_ID, step.x, step.y);
+    for (const id of LAMP_IDS) {
+      const lamp = actor(proposal.entities, id);
+      if (lamp && lamp.x === step.x && lamp.y === step.y && lamp.x < 100) {
+        const shelf = shelfFor(id);
+        commands = rewrite(commands, proposal.entities, id, shelf.x, shelf.y);
       }
     }
   }
@@ -220,4 +218,66 @@ export function cueFor(before: readonly Actor[], after: readonly Actor[], drive:
   const asked = !!drive && (drive.vx !== 0 || drive.vy !== 0);
   if (asked && playerBefore && playerAfter && playerBefore.x === playerAfter.x && playerBefore.y === playerAfter.y) return "bump";
   return "step";
+}
+
+/** Deterministic search used by tests. It is not a runtime solver in the game. */
+export function planLanternWin(): Drive[] {
+  type Node = { entities: Actor[]; tick: number; path: Drive[] };
+  const start = LANTERN_START.map((item) => ({ ...item }));
+  const queue: Node[] = [{ entities: start, tick: 0, path: [] }];
+  const seen = new Set<string>([planKey(start, 0)]);
+  const moves: Drive[] = [
+    { id: PLAYER_ID, vx: 0, vy: -1 },
+    { id: PLAYER_ID, vx: 0, vy: 1 },
+    { id: PLAYER_ID, vx: -1, vy: 0 },
+    { id: PLAYER_ID, vx: 1, vy: 0 },
+    { id: PLAYER_ID, vx: 0, vy: 0 },
+  ];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || current.path.length >= 48) continue;
+    for (const input of moves) {
+      let entities: Actor[];
+      try {
+        entities = planPure(current.entities, current.tick + 1, input);
+      } catch {
+        continue;
+      }
+      const phase = judge(entities).phase;
+      const path = [...current.path, input];
+      if (phase === "win") return path;
+      if (phase === "lose") continue;
+      const stamp = planKey(entities, current.tick + 1);
+      if (seen.has(stamp)) continue;
+      seen.add(stamp);
+      queue.push({ entities, tick: current.tick + 1, path });
+    }
+  }
+  throw new Error("No Lantern Court win was found within 48 steps.");
+}
+
+function planKey(entities: readonly Actor[], tick: number): string {
+  return (tick % PATROL.length) + "|" + [...entities].map((item) => item.id + ":" + item.x + "," + item.y).sort().join(";");
+}
+
+function planPure(entities: readonly Actor[], tick: number, input: Drive): Actor[] {
+  let next = stepPlayer({
+    tick,
+    delta: 1,
+    inputs: [input],
+    entities: entities.map((item) => ({ ...item })),
+    commands: [],
+  });
+  next = stepPatrol(next);
+  next = {
+    ...next,
+    commands: next.commands.map((command) => ({
+      ...command,
+      x: Math.min(1000, Math.max(0, command.x)),
+      y: Math.min(1000, Math.max(0, command.y)),
+    })),
+  };
+  next = stepBounds(next);
+  next = stepHold(next);
+  return next.commands.map((command) => ({ id: command.id, x: command.x, y: command.y }));
 }

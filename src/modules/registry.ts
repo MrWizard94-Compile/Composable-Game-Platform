@@ -79,8 +79,14 @@ import playStillManifest from "./org.cgp.play-still/manifest.json" with { type: 
 import { implementation as playStill } from "./org.cgp.play-still/module.ts";
 import playToneManifest from "./org.cgp.play-tone/manifest.json" with { type: "json" };
 import { implementation as playTone } from "./org.cgp.play-tone/module.ts";
+import drillCoreManifest from "./org.cgp.drill-core/manifest.json" with { type: "json" };
+import { implementation as drillCore } from "./org.cgp.drill-core/module.ts";
+import drillMoveManifest from "./org.cgp.drill-move/manifest.json" with { type: "json" };
+import { implementation as drillMove } from "./org.cgp.drill-move/module.ts";
+import presentToneManifest from "./org.cgp.present-tone/manifest.json" with { type: "json" };
+import { implementation as presentTone } from "./org.cgp.present-tone/module.ts";
 
-export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Faults";
+export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Faults";
 
 export type CatalogEntry = {
   group: ModuleGroup;
@@ -135,6 +141,9 @@ export const CATALOG: readonly CatalogEntry[] = [
   entry("Play", false, playPatrolManifest, playPatrol),
   entry("Play", false, playStillManifest, playStill),
   entry("Play", false, playToneManifest, playTone),
+  entry("Drill", false, drillCoreManifest, drillCore),
+  entry("Drill", false, drillMoveManifest, drillMove),
+  entry("Drill", false, presentToneManifest, presentTone),
   entry("Faults", false, cycleAlphaManifest),
   entry("Faults", false, cycleBetaManifest),
   entry("Faults", false, initFaultManifest, initFault),

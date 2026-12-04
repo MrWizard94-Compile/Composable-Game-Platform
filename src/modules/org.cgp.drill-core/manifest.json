@@ -1,0 +1,23 @@
+{
+  "moduleId": "org.cgp.drill-core",
+  "name": "Gate Drill Core",
+  "description": "Owns the drill tone service. It does not move the runner.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "provides": [{ "capability": "drill.core", "version": "1.0.0" }],
+  "requires": [{ "capability": "sim.core", "version": "^1.0.0" }],
+  "connectsTo": [{ "slot": "platform.systems", "contract": "platform.system/1" }],
+  "exposesSlots": [
+    {
+      "slotId": "present.tone",
+      "contract": "present.tone",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Maps a drill cue to a tone. No provider means the session is silent.",
+      "required": false,
+      "mutates": false
+    }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

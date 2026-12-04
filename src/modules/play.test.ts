@@ -17,6 +17,7 @@ import {
   isBlocked,
   judge,
   patrolCell,
+  planLanternWin,
   stepBounds,
   stepHold,
   stepPatrol,
@@ -80,41 +81,6 @@ function pure(entities: readonly Actor[], tick: number, input: Drive | undefined
   return next.commands.map((command) => ({ id: command.id, x: command.x, y: command.y }));
 }
 
-function key(entities: readonly Actor[], tick: number): string {
-  return (tick % PATROL.length) + "|" + [...entities].map((item) => item.id + ":" + item.x + "," + item.y).sort().join(";");
-}
-
-const MOVES: Drive[] = [drive(0, -1), drive(0, 1), drive(-1, 0), drive(1, 0), drive(0, 0)];
-
-function findWin(): Drive[] {
-  type Node = { entities: Actor[]; tick: number; path: Drive[] };
-  const start = LANTERN_START.map((item) => ({ ...item }));
-  const queue: Node[] = [{ entities: start, tick: 0, path: [] }];
-  const seen = new Set<string>([key(start, 0)]);
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current) break;
-    if (current.path.length >= 48) continue;
-    for (const input of MOVES) {
-      let entities: Actor[];
-      try {
-        entities = pure(current.entities, current.tick + 1, input, "patrol");
-      } catch {
-        continue;
-      }
-      const phase = judge(entities).phase;
-      const path = [...current.path, input];
-      if (phase === "win") return path;
-      if (phase === "lose") continue;
-      const stamp = key(entities, current.tick + 1);
-      if (seen.has(stamp)) continue;
-      seen.add(stamp);
-      queue.push({ entities, tick: current.tick + 1, path });
-    }
-  }
-  throw new Error("No Lantern Court win was found within 48 steps.");
-}
-
 describe("Lantern Court", () => {
   it("keeps the patrol on open cells and the shelf off the board", () => {
     assert.equal(COURT_SIZE, 7);
@@ -126,7 +92,7 @@ describe("Lantern Court", () => {
   });
 
   it("plays a won game through the ledger, then refuses another step", async () => {
-    const path = findWin();
+    const path = planLanternWin();
     const wasm = createWasmBackend({ maxHookMs: 1000, maxMemoryBytes: 65536, maxBinaryBytes: 65536 });
     try {
       const result = await open(packagesFor(LANTERN), wasm, "lantern");

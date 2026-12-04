@@ -147,6 +147,8 @@ npm test
 npx tsc -p tsconfig.foundations.json --noEmit
 node --experimental-strip-types scripts/browser-wasm.ts
 npm run console:check
+npm run console:lantern
+npm run console:studio
 ```
 
 `npm ci` installs the development dependencies in `package.json`: TypeScript, `@types/node`, esbuild, and Playwright. Chromium is installed after that, and the typecheck runs only once those packages are present.
@@ -162,7 +164,7 @@ node --experimental-strip-types src/modules/headless-demo.ts
 - `src/foundations` — host, manifest validator, semver, discovery. Import the barrel, `src/foundations/index.ts`, from a module.
 - `src/packages` — Node-side release validation, staging, local content storage, catalog, project locks, verified snapshots, and the one-shot Wasm activation adapter. It is not part of the Foundations runtime.
 - `src/modules/*` — packaged proofs. One folder per module.
-- `apps/console` — maintained branded browser console.
+- `apps/console` — maintained branded browser console. Play can launch a bundled profile or a locked project from the local store. Gate Drill reuses the simulation ledger and the orthogonal step without becoming an engine.
 - `examples/project.json` — sample local-store project profile.
 - `examples/starter-module` — a copyable JavaScript package. See [docs/authoring.md](docs/authoring.md).
 - `examples/wasm-module` — a copyable WebAssembly guest. `module.wasm` only.

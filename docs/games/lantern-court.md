@@ -11,8 +11,8 @@ Exercise the accepted composition, simulation, save, and console contracts with 
 - Caller-driven steps only. The court does not start a clock. Study 014 still holds: the ledger is authority, a direct commit is outside this game's runner, and positions stay integers.
 - The simulation ledger cannot add or remove entities after the seed. Collection moves a lamp to a shelf cell.
 - JavaScript modules in this game run in-process. They are not a sandbox. The boundary guest `org.cgp.sim-bound` still runs in the Wasm isolate and clamps 0 through 1000.
-- Windows and macOS still refuse trusted JavaScript project activation. This game is bundled into the console and the Node test runner. It is not a stored-package activation.
-- No physics engine, asset cook, or native exporter is claimed.
+- Windows and macOS still refuse Node `activateProject` for JavaScript before a composition lease. The console can launch a locked project by importing verified `module.mjs` bytes in the page. That path does not use the Node activation directory and does not make Windows or macOS Node activation safe.
+- No physics engine, asset cook, or native exporter is claimed. Orthogonal steps are shared with Gate Drill through `src/modules/present.ts`. That helper is not a physics engine.
 
 ## Alternatives
 
@@ -46,12 +46,14 @@ Profiles: `lantern`, `lantern-still`, `lantern-silent`, and the intentional refu
 - A system that keeps its own score during the proposal will not roll back. The court does not. Outcome is derived from the ledger.
 - Shelf cells must not be treated as walls. Bounds check shelves before the board.
 - The in-process half can touch the machine. Do not treat this game as the isolation story. The Wasm guest is the isolated participant.
-- Save data is the existing module save document, held in the page for Restore. The console does not write a new on-disk game format.
+- Save data is the existing module save document. When the console was started with a profile path, Save writes `project.save.json` beside that profile. Restore reads it again after a reload. The lease token never goes to the page.
+- The Play readout's win and lose labels use the reference rules shipped with the console. A replaced rules package can disagree with those labels. The committed step is still the packaged system.
 
 ## Tests
 
 - `src/modules/play.test.ts` searches a winning path, replays it through `advanceSimulation`, checks the Wasm stage, refuses a further step, swaps the warden, removes tone, refuses two motions, bumps a wall, saves and restores, and times 200 steps.
-- `npm run console:lantern` launches the court in Chromium, steps east, checks that a tone was returned, and checks that the clash profile is refused.
+- `npm run console:lantern` launches Chromium, uses every named control (Launch, North, West, East, South, Wait, Save, Restore, Restart, Stop, and the profile menu), checks oscillator frequencies rather than only the tone text, wins the court, refuses the clash profile, and does not copy a screenshot into the source tree.
+- `npm run console:studio` registers real release packages, edits a project, locks it, launches those bytes, and plays both Lantern Court and Gate Drill.
 - Node, Linux, macOS, and Windows manual play of the console is not yet recorded. Windows and macOS CI still do not run this game.
 
 ## Play
@@ -62,4 +64,4 @@ npx playwright install chromium
 npm run console
 ```
 
-Open the printed loopback URL, choose Play, leave the profile on Lantern Court, and press Launch. North, south, east, west, or the arrow keys request one step. Save and Restore use the live module slices. Stop shuts the composition down. Launch seeds a new court.
+Open the printed loopback URL, choose Play, leave the profile on Lantern Court, and press Launch. North, south, east, west, Wait, or the arrow keys request one step. Save writes beside the project profile when one is configured. Restore reads that file. Stop shuts the composition down and releases a stored-session lease. Launch seeds a new court. The Project view can pin registered packages, lock them, and launch that stored set. See [Gate Drill](gate-drill.md).
