@@ -1,0 +1,17 @@
+{
+  "moduleId": "org.cgp.play-patrol",
+  "name": "Patrol Warden",
+  "description": "Moves the warden along a fixed integer loop. Replace this module to change the warden without changing the court.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "requires": [
+    { "capability": "sim.core", "version": "^1.0.0" },
+    { "capability": "play.core", "version": "^1.0.0" }
+  ],
+  "connectsTo": [
+    { "slot": "play.motion", "contract": "play.motion/1" },
+    { "slot": "sim.systems", "contract": "sim.systems/1" }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

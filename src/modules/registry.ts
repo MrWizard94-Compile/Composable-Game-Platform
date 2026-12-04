@@ -69,8 +69,18 @@ import simBoundManifest from "./org.cgp.sim-bound/manifest.json" with { type: "j
 import { boundWasmBytes } from "./org.cgp.sim-bound/bytes.ts";
 import simWitnessManifest from "./org.cgp.sim-witness/manifest.json" with { type: "json" };
 import { implementation as simWitness } from "./org.cgp.sim-witness/module.ts";
+import playCoreManifest from "./org.cgp.play-core/manifest.json" with { type: "json" };
+import { implementation as playCore } from "./org.cgp.play-core/module.ts";
+import playCourtManifest from "./org.cgp.play-court/manifest.json" with { type: "json" };
+import { implementation as playCourt } from "./org.cgp.play-court/module.ts";
+import playPatrolManifest from "./org.cgp.play-patrol/manifest.json" with { type: "json" };
+import { implementation as playPatrol } from "./org.cgp.play-patrol/module.ts";
+import playStillManifest from "./org.cgp.play-still/manifest.json" with { type: "json" };
+import { implementation as playStill } from "./org.cgp.play-still/module.ts";
+import playToneManifest from "./org.cgp.play-tone/manifest.json" with { type: "json" };
+import { implementation as playTone } from "./org.cgp.play-tone/module.ts";
 
-export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Faults";
+export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Faults";
 
 export type CatalogEntry = {
   group: ModuleGroup;
@@ -120,6 +130,11 @@ export const CATALOG: readonly CatalogEntry[] = [
   entry("Simulation", false, simMoveManifest, simMove),
   entry("Simulation", false, simBoundManifest, { wasm: boundWasmBytes }),
   entry("Simulation", false, simWitnessManifest, simWitness),
+  entry("Play", false, playCoreManifest, playCore),
+  entry("Play", false, playCourtManifest, playCourt),
+  entry("Play", false, playPatrolManifest, playPatrol),
+  entry("Play", false, playStillManifest, playStill),
+  entry("Play", false, playToneManifest, playTone),
   entry("Faults", false, cycleAlphaManifest),
   entry("Faults", false, cycleBetaManifest),
   entry("Faults", false, initFaultManifest, initFault),

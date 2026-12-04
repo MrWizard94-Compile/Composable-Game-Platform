@@ -1,0 +1,31 @@
+{
+  "moduleId": "org.cgp.play-core",
+  "name": "Lantern Court Core",
+  "description": "Owns the warden-motion policy and the optional tone service. It does not move entities.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "provides": [{ "capability": "play.core", "version": "1.0.0" }],
+  "requires": [{ "capability": "sim.core", "version": "^1.0.0" }],
+  "connectsTo": [{ "slot": "platform.systems", "contract": "platform.system/1" }],
+  "exposesSlots": [
+    {
+      "slotId": "play.motion",
+      "contract": "play.motion",
+      "contractVersion": "1.0.0",
+      "kind": "policy",
+      "description": "Exactly one warden motion. A second motion is a conflict and is not activated.",
+      "required": true
+    },
+    {
+      "slotId": "play.tone",
+      "contract": "play.tone",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Maps a cue name to a tone. No provider means the session is silent.",
+      "required": false,
+      "mutates": false
+    }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

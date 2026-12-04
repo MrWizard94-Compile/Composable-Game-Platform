@@ -1,0 +1,14 @@
+{
+  "profileId": "org.cgp.lantern-silent",
+  "name": "Lantern Court, no tone",
+  "description": "Patrol court with the tone module removed.",
+  "modules": [
+    { "moduleId": "org.cgp.sim-core", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-ledger", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-bound", "version": "1.0.0" },
+    { "moduleId": "org.cgp.sim-witness", "version": "1.0.0" },
+    { "moduleId": "org.cgp.play-core", "version": "1.0.0" },
+    { "moduleId": "org.cgp.play-court", "version": "1.0.0" },
+    { "moduleId": "org.cgp.play-patrol", "version": "1.0.0" }
+  ]
+}

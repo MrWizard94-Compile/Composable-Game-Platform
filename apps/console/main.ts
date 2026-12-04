@@ -1,11 +1,17 @@
 import { compose, type CompositionResult } from "../../src/foundations/host.ts";
 import { CROSS_POLICY, createCrossBackend } from "../../src/foundations/cross-backend.ts";
+import { callService } from "../../src/foundations/dispatch.ts";
 import { resolveProfile, validateProfile } from "../../src/foundations/profile.ts";
+import { captureSave, restoreSave, type SaveDocument } from "../../src/foundations/save.ts";
 import { createBrowserWasmBackend } from "../../src/foundations/wasm-browser.ts";
 import { CATALOG, moduleIdOf, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
 import { PROFILES } from "../../src/modules/profiles.ts";
+import { seedLantern } from "../../src/modules/play.ts";
+import { cueFor, judge, PLAYER_ID, type Drive } from "../../src/modules/play-rules.ts";
+import { advanceSimulation, readSimulation } from "../../src/modules/sim.ts";
+import { lanternCanPlay, paintCourt } from "./lantern.ts";
 
-type View = "overview" | "profiles" | "modules" | "composition" | "catalog" | "store" | "project" | "diagnostics" | "settings";
+type View = "overview" | "play" | "profiles" | "modules" | "composition" | "catalog" | "store" | "project" | "diagnostics" | "settings";
 type ModuleFilter = "all" | "baseline" | "javascript" | "wasm" | "manifest-only";
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("CGP console root element #app was not found.");
@@ -37,6 +43,22 @@ let apiNotice = "";
 let projectError = "";
 let storeError = "";
 let apiBusy = false;
+let lanternSave: SaveDocument | undefined;
+let lanternNote = "Launch a Lantern Court profile to seed the ledger.";
+let lanternAudio = "No tone has been requested.";
+let lanternPhase = "Not seeded";
+let lanternCollected = 0;
+let lanternTick = 0;
+let lanternEntities: Array<{ id: string; x: number; y: number }> | undefined;
+let moveBusy = false;
+let audioContext: AudioContext | undefined;
+
+const LANTERN_DIRS: Record<string, Drive> = {
+  north: { id: PLAYER_ID, vx: 0, vy: -1 },
+  south: { id: PLAYER_ID, vx: 0, vy: 1 },
+  west: { id: PLAYER_ID, vx: -1, vy: 0 },
+  east: { id: PLAYER_ID, vx: 1, vy: 0 },
+};
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -164,6 +186,7 @@ function icon(name: string): string {
 
 const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" | "system" }> = [
   { id: "overview", label: "Overview", icon: "home", section: "workspace" },
+  { id: "play", label: "Play", icon: "play", section: "workspace" },
   { id: "profiles", label: "Profiles", icon: "profiles", section: "workspace" },
   { id: "modules", label: "Modules", icon: "modules", section: "workspace" },
   { id: "composition", label: "Composition", icon: "composition", section: "workspace" },
@@ -175,6 +198,7 @@ const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" |
 ];
 const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: string }> = {
   overview: { eyebrow: "Workspace", title: "Platform overview", description: "A live view of the bundled examples, composition state, and host diagnostics." },
+  play: { eyebrow: "Workspace", title: "Lantern Court", description: "A reference game composed from modules. Movement, collision, the warden, and the ledger are not drawn by the host." },
   profiles: { eyebrow: "Workspace", title: "Composition profiles", description: "Choose an exact set of module versions. Profiles do not upgrade or select versions automatically." },
   modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CGP checkout." },
   composition: { eyebrow: "Workspace", title: "Composition", description: "Resolve a profile through Foundations and inspect its modules, slots, dependencies, and runtime state." },
@@ -452,9 +476,50 @@ function renderProject(): string {
     '<div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Runtime</th><th>Integrity</th><th>Digests</th></tr></thead><tbody>' + resolved + '</tbody></table></div></article>';
 }
 
+function renderPlay(): string {
+  const playable = lanternCanPlay(selectedProfileId);
+  const running = !!activeComposition?.runtimeActive && !activeComposition.quiesced && playable && !!lanternEntities;
+  const terminal = lanternPhase === "win" || lanternPhase === "lose";
+  const locked = busy || moveBusy || !running || terminal;
+  const options = ["lantern", "lantern-still", "lantern-silent", "lantern-clash"].map((id) => {
+    const item = PROFILES.find((profile) => profile.id === id);
+    const name = item?.profile.name ?? id;
+    return '<option value="' + esc(id) + '"' + (selectedProfileId === id ? " selected" : "") + '>' + esc(name) + '</option>';
+  }).join("");
+  const modules = activeComposition?.order.length
+    ? activeComposition.order.map((id) => '<li>' + esc(id) + '</li>').join("")
+    : '<li>No composition is active.</li>';
+  const diagnostics = [
+    ...compositionNotes,
+    ...(activeComposition?.diagnostics.map((item) => item.message) ?? []),
+  ];
+  const diagnosticText = diagnostics.length
+    ? diagnostics.map((item) => '<div class="diagnostic-item">' + esc(item) + '</div>').join("")
+    : '<div class="notice-empty">No composition diagnostics.</div>';
+  const phaseLabel = lanternPhase === "win" ? "Escaped" : lanternPhase === "lose" ? "Caught" : lanternPhase === "play" ? "Playing" : lanternPhase;
+  return '<div class="lantern-layout"><div><canvas id="lantern-board" class="lantern-board" width="420" height="420" aria-label="Lantern Court board"></canvas>' +
+    '<div class="lantern-pad" role="group" aria-label="Move">' +
+    '<span></span><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="north"' + (locked ? " disabled" : "") + '>North</button><span></span>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="west"' + (locked ? " disabled" : "") + '>West</button>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="south"' + (locked ? " disabled" : "") + '>South</button>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="east"' + (locked ? " disabled" : "") + '>East</button></div>' +
+    '<div class="lantern-actions">' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-save"' + (!running || busy || moveBusy ? " disabled" : "") + '>Save</button>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-restore"' + (!lanternSave || !running || busy || moveBusy ? " disabled" : "") + '>Restore</button>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Restart</button>' +
+    '<button class="cgp-button cgp-button--secondary" type="button" data-action="shutdown"' + (!activeComposition?.runtimeActive || activeComposition.quiesced ? " disabled" : "") + '>Stop</button></div></div>' +
+    '<div class="lantern-readout"><article class="cgp-panel"><div class="panel-heading"><div><h2 id="lantern-phase">' + esc(phaseLabel) + '</h2><p id="lantern-tick">Tick ' + lanternTick + ' · lamps ' + lanternCollected + '/3</p></div></div>' +
+    '<div class="panel-body"><label class="search-control">Profile<select data-control="lantern-profile">' + options + '</select></label>' +
+    '<div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Launch</button></div>' +
+    '<p id="lantern-note">' + esc(lanternNote) + '</p><p id="lantern-audio">' + esc(lanternAudio) + '</p></div></article>' +
+    '<article class="cgp-panel"><div class="panel-heading"><div><h2>Installed modules</h2><p>Exact modules in this composition</p></div></div><div class="panel-body"><ul>' + modules + '</ul></div></article>' +
+    '<article class="cgp-panel"><div class="panel-heading"><div><h2>Diagnostics</h2><p>Host messages for the current composition</p></div></div><div class="panel-body">' + diagnosticText + '</div></article></div></div>';
+}
+
 function renderView(): string {
   switch (activeView) {
     case "overview": return renderOverview();
+    case "play": return renderPlay();
     case "profiles": return renderProfiles();
     case "modules": return renderModules();
     case "composition": return renderComposition();
@@ -465,9 +530,118 @@ function renderView(): string {
     case "settings": return renderSettings();
   }
 }
-function render(): void { renderShell(); }
+function render(): void {
+  renderShell();
+  if (activeView === "play") {
+    const canvas = app!.querySelector<HTMLCanvasElement>("#lantern-board");
+    if (canvas) paintCourt(canvas, lanternEntities);
+  }
+}
 
-async function runComposition(): Promise<void> {
+async function refreshLantern(): Promise<void> {
+  if (!activeComposition?.runtimeActive || activeComposition.quiesced) {
+    lanternEntities = undefined;
+    lanternPhase = activeComposition ? "Stopped" : "Not seeded";
+    lanternTick = 0;
+    return;
+  }
+  const read = await readSimulation(activeComposition);
+  if (!read.ok) {
+    lanternNote = read.reason;
+    lanternEntities = undefined;
+    lanternPhase = "Unread";
+    return;
+  }
+  lanternTick = read.state.tick;
+  lanternEntities = read.state.entities;
+  try {
+    const judged = judge(read.state.entities);
+    lanternPhase = judged.phase;
+    lanternCollected = judged.collected;
+  } catch (error) {
+    lanternPhase = "Not a court";
+    lanternCollected = 0;
+    lanternNote = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function soundCue(cue: string): Promise<void> {
+  if (!activeComposition) return;
+  const report = await callService(activeComposition, "play.tone", { cue });
+  if (!report.ok) {
+    lanternAudio = report.message ?? "No tone module is connected.";
+    return;
+  }
+  const output = report.output;
+  const row = output && typeof output === "object" ? output as { hz?: unknown; ms?: unknown; cue?: unknown } : undefined;
+  if (!row || typeof row.hz !== "number" || typeof row.ms !== "number") {
+    lanternAudio = "Tone module returned an unexpected value.";
+    return;
+  }
+  lanternAudio = String(row.cue ?? cue) + " · " + row.hz + " Hz · " + row.ms + " ms";
+  const Context = window.AudioContext;
+  if (!Context) return;
+  if (!audioContext) audioContext = new Context();
+  if (audioContext.state === "suspended") await audioContext.resume();
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  oscillator.type = "square";
+  oscillator.frequency.value = row.hz;
+  gain.gain.setValueAtTime(0.04, audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + row.ms / 1000);
+  oscillator.connect(gain);
+  gain.connect(audioContext.destination);
+  oscillator.start();
+  oscillator.stop(audioContext.currentTime + row.ms / 1000);
+}
+
+async function moveLantern(direction: string): Promise<void> {
+  const input = LANTERN_DIRS[direction];
+  if (!input || moveBusy || busy || !activeComposition?.runtimeActive || !lanternCanPlay(selectedProfileId)) return;
+  if (lanternPhase === "win" || lanternPhase === "lose" || !lanternEntities) return;
+  moveBusy = true;
+  const before = lanternEntities.map((item) => ({ ...item }));
+  render();
+  try {
+    const step = await advanceSimulation(activeComposition, { tick: lanternTick + 1, delta: 1, inputs: [input] });
+    if (!step.ok) lanternNote = step.reason;
+    else {
+      const cue = cueFor(before, step.entities, input);
+      lanternNote = "Tick " + step.tick + " committed.";
+      await soundCue(cue);
+    }
+    await refreshLantern();
+  } catch (error) {
+    lanternNote = error instanceof Error ? error.message : String(error);
+  } finally {
+    moveBusy = false;
+    render();
+  }
+}
+
+async function saveLantern(): Promise<void> {
+  if (!activeComposition?.runtimeActive || moveBusy) return;
+  const saved = await captureSave(activeComposition);
+  if (!saved.ok) {
+    lanternNote = saved.notices.map((item) => item.message).join(" ") || "Save was refused.";
+  } else {
+    lanternSave = saved.document;
+    lanternNote = "Save captured from the live modules. It is held in this page, not written to disk.";
+  }
+  render();
+}
+
+async function restoreLantern(): Promise<void> {
+  if (!activeComposition?.runtimeActive || !lanternSave || moveBusy) return;
+  const applied = await restoreSave(activeComposition, lanternSave);
+  lanternNote = applied.ok
+    ? "Restored " + applied.applied.length + " module slice(s)."
+    : applied.notices.map((item) => item.message).join(" ") || "Restore was refused.";
+  await refreshLantern();
+  render();
+}
+
+async function runComposition(stay = false): Promise<void> {
   if (busy) return;
   busy = true;
   compositionNotes = [];
@@ -479,13 +653,13 @@ async function runComposition(): Promise<void> {
     const checked = validateProfile(profile.profile);
     if (!checked.ok) {
       compositionNotes = checked.errors.map((item) => item.message);
-      activeView = "composition";
+      if (!stay) activeView = "composition";
       return;
     }
     const resolution = resolveProfile(profile.profile, CATALOG.map(toPackage));
     if (!resolution.ok) {
       compositionNotes = resolution.errors.map((item) => item.message);
-      activeView = "composition";
+      if (!stay) activeView = "composition";
       return;
     }
     const backend = createCrossBackend(createBrowserWasmBackend({
@@ -499,6 +673,18 @@ async function runComposition(): Promise<void> {
       profileName: profile.profile.name,
     });
     if (!activeComposition.runtimeActive) compositionNotes = activeComposition.diagnostics.map((item) => item.message);
+    if (activeComposition.runtimeActive && lanternCanPlay(profile.id)) {
+      const seeded = await seedLantern(activeComposition);
+      lanternSave = undefined;
+      lanternNote = seeded.ok ? "Court seeded. North, south, east, and west each request one simulation step." : seeded.reason;
+      lanternAudio = "No tone has been requested.";
+      await refreshLantern();
+    } else if (profile.id === "lantern-clash") {
+      lanternEntities = undefined;
+      lanternPhase = "Refused";
+      lanternTick = 0;
+      lanternNote = "The host refused this composition. Both warden modules claim play.motion.";
+    }
   } catch (error) {
     compositionNotes = [error instanceof Error ? error.message : String(error)];
   } finally {
@@ -536,7 +722,14 @@ app.addEventListener("click", async (event) => {
   }
   const actionButton = target.closest<HTMLElement>("[data-action]");
   if (!actionButton) return;
-  if (actionButton.dataset.action === "compose") await runComposition();
+  if (actionButton.dataset.action === "compose") await runComposition(activeView === "play");
+  if (actionButton.dataset.action === "launch-lantern") {
+    activeView = "play";
+    await runComposition(true);
+  }
+  if (actionButton.dataset.action === "lantern-move" && actionButton.dataset.dir) await moveLantern(actionButton.dataset.dir);
+  if (actionButton.dataset.action === "lantern-save") await saveLantern();
+  if (actionButton.dataset.action === "lantern-restore") await restoreLantern();
   if (actionButton.dataset.action === "refresh-store") await refreshStoreData();
   if (actionButton.dataset.action === "verify-store") await verifyStore();
   if (actionButton.dataset.action === "refresh-project") await refreshProjectData();
@@ -546,14 +739,31 @@ app.addEventListener("click", async (event) => {
   if (actionButton.dataset.action === "register-staged" && actionButton.dataset.name) await registerStaged(actionButton.dataset.name);
   if (actionButton.dataset.action === "shutdown" && activeComposition?.runtimeActive && !activeComposition.quiesced) {
     await activeComposition.shutdown();
+    lanternEntities = undefined;
+    lanternPhase = "Stopped";
+    lanternNote = "Composition stopped. Launch seeds a new court.";
     render();
   }
+});
+app.addEventListener("keydown", (event) => {
+  if (activeView !== "play") return;
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
+  const direction = { ArrowUp: "north", ArrowDown: "south", ArrowLeft: "west", ArrowRight: "east", w: "north", a: "west", s: "south", d: "east" }[event.key];
+  if (!direction) return;
+  event.preventDefault();
+  void moveLantern(direction);
 });
 app.addEventListener("change", (event) => {
   const target = event.target;
   if (target instanceof HTMLSelectElement && target.dataset.control === "profile") {
     selectedProfileId = target.value;
     compositionNotes = [];
+    render();
+  }
+  if (target instanceof HTMLSelectElement && target.dataset.control === "lantern-profile") {
+    selectedProfileId = target.value;
+    compositionNotes = [];
+    lanternNote = "Profile selected. Launch composes it and, when it is valid, seeds the court.";
     render();
   }
 });

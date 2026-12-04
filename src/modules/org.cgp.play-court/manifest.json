@@ -1,0 +1,14 @@
+{
+  "moduleId": "org.cgp.play-court",
+  "name": "Lantern Court",
+  "description": "Moves the player on the integer court, shelves a lamp the player reaches, and refuses a wall or a step after the game is decided.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "requires": [
+    { "capability": "sim.core", "version": "^1.0.0" },
+    { "capability": "play.core", "version": "^1.0.0" }
+  ],
+  "connectsTo": [{ "slot": "sim.systems", "contract": "sim.systems/1" }],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

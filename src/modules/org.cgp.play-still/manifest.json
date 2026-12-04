@@ -1,0 +1,17 @@
+{
+  "moduleId": "org.cgp.play-still",
+  "name": "Still Warden",
+  "description": "Leaves the warden where it was seeded. It occupies the same motion policy as the patrol warden, so the two cannot both be active.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "requires": [
+    { "capability": "sim.core", "version": "^1.0.0" },
+    { "capability": "play.core", "version": "^1.0.0" }
+  ],
+  "connectsTo": [
+    { "slot": "play.motion", "contract": "play.motion/1" },
+    { "slot": "sim.systems", "contract": "sim.systems/1" }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

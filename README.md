@@ -2,6 +2,8 @@
 
 A minimal host for independently packaged game systems. The Foundations know how to load, validate, order, and shut down modules. They do not know what a tree, a light, or a weapon is.
 
+Lantern Court is the first reference game. It is assembled from modules on the simulation ledger. The Play view in the console launches it. Rules and controls are in [docs/games/lantern-court.md](docs/games/lantern-court.md).
+
 This repository is separate from STRATA.
 
 ## CGP browser console
