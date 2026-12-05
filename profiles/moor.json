@@ -1,0 +1,9 @@
+{
+  "profileId": "org.cgp.moor-line",
+  "name": "Moorline",
+  "description": "Boat, dock, and rock. No simulation ledger.",
+  "modules": [
+    { "moduleId": "org.cgp.runtime-shell", "version": "1.0.0" },
+    { "moduleId": "org.cgp.moor-line", "version": "1.0.0" }
+  ]
+}

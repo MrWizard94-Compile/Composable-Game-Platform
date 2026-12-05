@@ -25,11 +25,14 @@ const FILE_LIMIT = 2 * 1024 * 1024;
 const SNAPSHOT_LIMIT = 32 * 1024 * 1024;
 const SESSION_CAP = 4;
 
+type SessionFile = { path: string; bytes: Uint8Array };
 type LiveSession = {
   sessionId: string;
   leaseId: string;
   token: string;
   totalBytes: number;
+  trust: "pending" | "authorized";
+  releaseState: "idle" | "releasing" | "release-failed";
   modules: Array<{
     moduleId: string;
     version: string;
@@ -37,8 +40,19 @@ type LiveSession = {
     artifactDigest: string;
     manifest: unknown;
     bytes: Uint8Array;
+    files: SessionFile[];
   }>;
 };
+
+/** Relative package path. Rejects traversal, absolute paths, and backslashes. */
+export function resourcePathError(path: string): string | undefined {
+  if (typeof path !== "string" || path.length === 0 || path.length > 240) return "Resource path is invalid.";
+  if (path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:/.test(path)) return "Resource path must be relative.";
+  if (path.includes("\\") || path.includes("\0")) return "Resource path is invalid.";
+  const parts = path.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return "Resource path is invalid.";
+  return undefined;
+}
 
 function within(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -192,7 +206,21 @@ async function stagingEntries(config: Config) {
 export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
   const config = configOf(options);
   const sessions = new Map<string, LiveSession>();
-  return async (request: IncomingMessage, response: ServerResponse, pathname: string): Promise<void> => {
+  async function releaseSession(sessionId: string): Promise<{ released: boolean; state: "absent" | "releasing" | "release-failed" }> {
+    const session = sessions.get(sessionId);
+    if (!session) return { released: false, state: "absent" };
+    if (session.releaseState === "releasing") return { released: false, state: "releasing" };
+    session.releaseState = "releasing";
+    try {
+      await releaseCompositionLease(config.storeDirectory, session.leaseId, session.token);
+      sessions.delete(sessionId);
+      return { released: true, state: "absent" };
+    } catch (error) {
+      session.releaseState = "release-failed";
+      throw error;
+    }
+  }
+  const handler = async (request: IncomingMessage, response: ServerResponse, pathname: string): Promise<void> => {
     try {
       const method = request.method ?? "GET";
       if (method === "GET" && pathname === "/api/status") {
@@ -263,6 +291,8 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             sessionId: item.sessionId,
             totalBytes: item.totalBytes,
             modules: item.modules.length,
+            trust: item.trust,
+            releaseState: item.releaseState,
           })),
           leases,
         });
@@ -275,10 +305,35 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         const moduleId = requestUrl.searchParams.get("module") ?? "";
         const session = sessions.get(sessionId);
         if (!session) throw new Error("Stored session does not exist.");
+        if (session.trust !== "authorized") {
+          json(response, 403, { ok: false, error: "Stored bytes stay unread until trusted-development authorization." });
+          return;
+        }
         const module = session.modules.find((item) => item.moduleId === moduleId);
         if (!module) throw new Error("That module is not in this stored session.");
         const type = module.runtime === "wasm-core" ? "application/wasm" : "text/javascript; charset=utf-8";
         raw(response, module.bytes, type);
+        return;
+      }
+      if (method === "GET" && pathname === "/api/project/session/resource") {
+        requireLoopback(request);
+        const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+        const sessionId = requestUrl.searchParams.get("session") ?? "";
+        const moduleId = requestUrl.searchParams.get("module") ?? "";
+        const path = requestUrl.searchParams.get("path") ?? "";
+        const pathError = resourcePathError(path);
+        if (pathError) throw new Error(pathError);
+        const session = sessions.get(sessionId);
+        if (!session) throw new Error("Stored session does not exist.");
+        if (session.trust !== "authorized") {
+          json(response, 403, { ok: false, error: "Stored bytes stay unread until trusted-development authorization." });
+          return;
+        }
+        const module = session.modules.find((item) => item.moduleId === moduleId);
+        if (!module) throw new Error("That module is not in this stored session.");
+        const file = module.files.find((item) => item.path === path);
+        if (!file) throw new Error("That resource is not in this module.");
+        raw(response, file.bytes, "application/octet-stream");
         return;
       }
       if (method === "GET" && pathname === "/api/project/resolve") {
@@ -295,12 +350,16 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         if (typeof body.sessionId !== "string" || body.sessionId.length < 16) throw new Error("A stored session id is required.");
         const session = sessions.get(body.sessionId);
         if (!session) {
-          json(response, 200, { ok: true, released: false });
+          json(response, 200, { ok: true, released: false, state: "absent" });
           return;
         }
-        const released = await releaseCompositionLease(config.storeDirectory, session.leaseId, session.token);
-        sessions.delete(body.sessionId);
-        json(response, 200, { ok: true, released: released.released });
+        try {
+          const released = await releaseSession(body.sessionId);
+          json(response, 200, { ok: true, released: released.released, state: released.state });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          json(response, 409, { ok: false, error: message, state: "release-failed" });
+        }
         return;
       }
       if (method === "POST") {
@@ -347,6 +406,15 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           json(response, 200, { ok: true, mode, path });
           return;
         }
+        if (pathname === "/api/project/session/authorize") {
+          if (typeof body.sessionId !== "string" || body.sessionId.length < 16) throw new Error("A stored session id is required.");
+          if (body.trust !== "trusted-development") throw new Error("Stored code runs only after trust is trusted-development. This is not a sandbox.");
+          const session = sessions.get(body.sessionId);
+          if (!session) throw new Error("Stored session does not exist.");
+          session.trust = "authorized";
+          json(response, 200, { ok: true, trust: session.trust });
+          return;
+        }
         if (pathname === "/api/project/session") {
           if (sessions.size >= SESSION_CAP) throw new Error("Release a stored session before opening another. This console keeps at most " + SESSION_CAP + ".");
           const snapshot = await snapshotProjectLock(config.storeDirectory, projectProfile(config), projectLock(config), SNAPSHOT_LIMIT);
@@ -358,6 +426,8 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             leaseId: lease.leaseId,
             token: lease.token,
             totalBytes: snapshot.totalBytes,
+            trust: "pending",
+            releaseState: "idle",
             modules: snapshot.modules.map((item) => ({
               moduleId: item.entry.moduleId,
               version: item.entry.version,
@@ -365,12 +435,14 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
               artifactDigest: item.entry.artifactDigest,
               manifest: item.manifest,
               bytes: item.artifactBytes,
+              files: item.files.map((file) => ({ path: file.path, bytes: file.bytes })),
             })),
           };
           sessions.set(sessionId, session);
           json(response, 200, {
             ok: true,
             sessionId,
+            trust: session.trust,
             totalBytes: session.totalBytes,
             byteLimit: SNAPSHOT_LIMIT,
             modules: session.modules.map((item) => ({
@@ -381,6 +453,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
               byteLength: item.bytes.byteLength,
               manifest: item.manifest,
             })),
+            resources: session.modules.flatMap((item) => item.files.map((file) => ({ moduleId: item.moduleId, path: file.path }))),
           });
           return;
         }
@@ -393,4 +466,11 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
       json(response, status, { ok: false, error: message });
     }
   };
+  return Object.assign(handler, {
+    async drainSessions(): Promise<void> {
+      for (const sessionId of [...sessions.keys()]) {
+        try { await releaseSession(sessionId); } catch { /* keep going; the process is closing */ }
+      }
+    },
+  });
 }

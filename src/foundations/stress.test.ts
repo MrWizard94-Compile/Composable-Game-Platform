@@ -341,14 +341,15 @@ describe("aggregate budgets", () => {
     assert.equal(backend.openSessions(), 0);
   });
 
-  it("refuses another hook after the composition hook budget is spent", async () => {
+  it("does not charge worker load against the composition hook budget", async () => {
     const backend = createWasmBackend();
     const result = await compose([pkg("org.example.meter", storeGuest("{}"))], {
       backend,
-      policy: wasmPolicy({ maxTotalHookMs: 1, maxHookMs: 1000 }),
+      policy: wasmPolicy({ maxTotalHookMs: 50, maxHookMs: 1000 }),
     });
-    assert.equal(result.runtimeActive, false);
-    assert.match(messages(result), /Composition hook budget exceeded\./);
+    assert.equal(result.runtimeActive, true, messages(result));
+    await result.shutdown();
+    assert.equal(backend.openSessions(), 0);
   });
 
   it("refuses an aggregate budget the in-process backend cannot enforce", async () => {
@@ -417,11 +418,21 @@ describe("lifecycle termination", () => {
   });
 
   it("keeps spent host hook time after the composition is released", async () => {
-    const backend = createWasmBackend({ host: { maxHookMs: 1 } });
-    const one = storeGuest("{}");
-    const first = await compose([pkg("org.example.one", one)], { backend, policy: wasmPolicy() });
-    assert.match(messages(first), /Host hook budget exceeded\./);
-    const second = await compose([pkg("org.example.two", one)], { backend, policy: wasmPolicy() });
+    const backend = createWasmBackend({ host: { maxHookMs: 40 } });
+    const link = { connectsTo: [{ slot: "platform.systems", contract: "platform.system/1" }] };
+    const first = await compose([pkg("org.example.one", callLoopGuest("a"), link)], {
+      backend,
+      policy: wasmPolicy({ maxHookMs: 80 }),
+    });
+    assert.equal(first.runtimeActive, true, messages(first));
+    const handle = first.contributions.find((item) => item.id === "a");
+    assert.ok(handle);
+    const looped = await sessionOf(first).callPayload(handle.payload, [{}]);
+    assert.equal(looped.ok, false);
+    if (looped.ok || looped.code !== "threw") assert.fail("expected the looping call to hit the time limit");
+    assert.match(String(looped.error), /Time limit exceeded/);
+    await first.shutdown();
+    const second = await compose([pkg("org.example.two", storeGuest("{}"))], { backend, policy: wasmPolicy() });
     assert.match(messages(second), /Host hook budget exceeded\./);
     assert.equal(backend.openSessions(), 0);
   });

@@ -3,6 +3,7 @@
   "name": "Lantern Court, two wardens",
   "description": "Invalid on purpose. Patrol and still both claim the motion policy.",
   "modules": [
+    { "moduleId": "org.cgp.runtime-shell", "version": "1.0.0" },
     { "moduleId": "org.cgp.sim-core", "version": "1.0.0" },
     { "moduleId": "org.cgp.sim-ledger", "version": "1.0.0" },
     { "moduleId": "org.cgp.sim-bound", "version": "1.0.0" },

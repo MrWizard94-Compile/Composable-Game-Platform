@@ -17,7 +17,7 @@ const contentTypes: Record<string, string> = {
 
 export function createConsoleServer(options: ConsoleApiOptions = {}): Server {
   const api = createConsoleApiHandler(options);
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     let pathname: string;
     try {
       pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
@@ -78,6 +78,12 @@ export function createConsoleServer(options: ConsoleApiOptions = {}): Server {
       response.end("Unable to serve console asset");
     }
   });
+  const close = server.close.bind(server);
+  server.close = ((callback) => {
+    void api.drainSessions().finally(() => close(callback));
+    return server;
+  }) as Server["close"];
+  return server;
 }
 
 type CliOptions = ConsoleApiOptions & { port: number };

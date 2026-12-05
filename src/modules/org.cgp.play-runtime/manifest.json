@@ -1,0 +1,25 @@
+{
+  "moduleId": "org.cgp.play-runtime",
+  "name": "Lantern Runtime",
+  "description": "Presents Lantern Court through runtime slots. The studio does not import these rules.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "requires": [
+    { "capability": "runtime.shell", "version": "^1.0.0" },
+    { "capability": "play.core", "version": "^1.0.0" },
+    { "capability": "sim.core", "version": "^1.0.0" }
+  ],
+  "connectsTo": [
+    { "slot": "runtime.seed", "contract": "runtime.seed/1" },
+    { "slot": "runtime.bindings", "contract": "runtime.bindings/1" },
+    { "slot": "runtime.act", "contract": "runtime.act/1" },
+    { "slot": "runtime.observe", "contract": "runtime.observe/1" },
+    { "slot": "runtime.frame", "contract": "runtime.frame/1" },
+    { "slot": "runtime.status", "contract": "runtime.status/1" },
+    { "slot": "runtime.clock", "contract": "runtime.clock/1" },
+    { "slot": "runtime.assets", "contract": "runtime.assets/1" },
+    { "slot": "runtime.panel", "contract": "runtime.panel/1" }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

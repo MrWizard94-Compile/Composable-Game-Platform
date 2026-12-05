@@ -891,10 +891,13 @@ export function createIsolateBackend(options: {
           };
           const cancel = () => finish({ ok: false, error: "This composition has been released." });
           cancelPending.add(cancel);
+          // Worker startup is not hook time. maxHookMs still bounds every call after load.
+          const loadOp = message.op === "load";
+          const timeoutMs = loadOp ? Math.max(captured.maxHookMs, 15000) : captured.maxHookMs;
           const timer = setTimeout(() => {
             void stopGuest(guest);
             finish({ ok: false, error: "Time limit exceeded. The isolate was stopped." });
-          }, captured.maxHookMs);
+          }, timeoutMs);
           const onMessage = (msg: WorkerMessage) => {
             if (msg.id !== id) return;
             if (!msg.ok) {
@@ -927,6 +930,7 @@ export function createIsolateBackend(options: {
           }
         });
         return answer.finally(() => {
+          if (message.op === "load") return;
           const elapsed = Math.max(0, Date.now() - started);
           spentMs += elapsed;
           host.hookMs += elapsed;

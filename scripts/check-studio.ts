@@ -18,6 +18,7 @@ const lockPath = join(temporaryRoot, "project.cgp.lock.json");
 mkdirSync(stagingDirectory);
 
 const PACKAGES: Array<{ id: string; runtime?: "wasm-core" }> = [
+  { id: "org.cgp.runtime-shell" },
   { id: "org.cgp.sim-core" },
   { id: "org.cgp.sim-ledger" },
   { id: "org.cgp.sim-bound", runtime: "wasm-core" },
@@ -26,20 +27,51 @@ const PACKAGES: Array<{ id: string; runtime?: "wasm-core" }> = [
   { id: "org.cgp.play-court" },
   { id: "org.cgp.play-patrol" },
   { id: "org.cgp.play-tone" },
+  { id: "org.cgp.play-runtime" },
   { id: "org.cgp.play-still" },
   { id: "org.cgp.drill-core" },
   { id: "org.cgp.drill-move" },
+  { id: "org.cgp.drill-runtime" },
   { id: "org.cgp.present-tone" },
+  { id: "org.cgp.moor-line" },
   { id: "org.cgp.init-fault" },
 ];
 const LANTERN = [
-  "org.cgp.sim-core", "org.cgp.sim-ledger", "org.cgp.sim-bound", "org.cgp.sim-witness",
-  "org.cgp.play-core", "org.cgp.play-court", "org.cgp.play-patrol", "org.cgp.play-tone",
+  "org.cgp.runtime-shell", "org.cgp.sim-core", "org.cgp.sim-ledger", "org.cgp.sim-bound", "org.cgp.sim-witness",
+  "org.cgp.play-core", "org.cgp.play-court", "org.cgp.play-patrol", "org.cgp.play-runtime", "org.cgp.play-tone",
 ];
 const DRILL = [
-  "org.cgp.sim-core", "org.cgp.sim-ledger", "org.cgp.sim-bound", "org.cgp.sim-witness",
-  "org.cgp.drill-core", "org.cgp.drill-move", "org.cgp.present-tone",
+  "org.cgp.runtime-shell", "org.cgp.sim-core", "org.cgp.sim-ledger", "org.cgp.sim-bound", "org.cgp.sim-witness",
+  "org.cgp.drill-core", "org.cgp.drill-move", "org.cgp.drill-runtime", "org.cgp.present-tone",
 ];
+const MOOR = ["org.cgp.runtime-shell", "org.cgp.moor-line"];
+let probedUnauthorized = false;
+async function openStored(page: Page): Promise<void> {
+  await page.locator('[data-action="launch-stored"]').click();
+  const authorize = page.locator('[data-action="authorize-stored"]');
+  const refused = page.locator("#lantern-phase", { hasText: "Refused" });
+  const winner = await Promise.race([
+    authorize.waitFor({ state: "visible", timeout: 30000 }).then(() => "authorize" as const),
+    refused.waitFor({ state: "visible", timeout: 30000 }).then(() => "refused" as const),
+  ]);
+  if (winner === "refused") return;
+  if (!probedUnauthorized) {
+    await page.locator("#trust-copy", { hasText: "not a sandbox" }).waitFor();
+    const session = await authorize.getAttribute("data-session");
+    const status = await page.evaluate(async (id) => {
+      const response = await fetch("/api/project/session/artifact?session=" + encodeURIComponent(id ?? "") + "&module=" + encodeURIComponent("org.cgp.play-core"));
+      return response.status;
+    }, session);
+    assert.equal(status, 403, "artifact bytes before trusted-development authorization");
+    const blocked = await page.evaluate(async (id) => {
+      const response = await fetch("/api/project/session/resource?session=" + encodeURIComponent(id ?? "") + "&module=" + encodeURIComponent("org.cgp.play-core") + "&path=" + encodeURIComponent("../secret"));
+      return response.status;
+    }, session);
+    assert.equal(blocked, 400);
+    probedUnauthorized = true;
+  }
+  await authorize.click();
+}
 
 function makeWritable(directory: string): void {
   if (!existsSync(directory)) return;
@@ -139,7 +171,7 @@ try {
   await page.locator(".api-notice", { hasText: "Project lock verified" }).waitFor({ timeout: 20000 });
   await page.screenshot({ path: join(temporaryRoot, "studio-project.png"), fullPage: true });
   const started = Date.now();
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   try {
     await page.locator("#lantern-phase", { hasText: "Playing" }).waitFor({ timeout: 30000 });
   } catch (error) {
@@ -153,7 +185,7 @@ try {
   console.log("STUDIO_LAUNCH_MS " + (Date.now() - started));
   await page.locator("#lantern-tick", { hasText: "Tick 0" }).waitFor();
   const before = (await tones(page)).length;
-  await page.locator('[data-action="lantern-move"][data-dir="east"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="east"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 1" }).waitFor({ timeout: 10000 });
   await page.locator("#lantern-audio", { hasText: "440 Hz" }).waitFor();
   assert.deepEqual((await tones(page)).slice(before), [440]);
@@ -162,7 +194,7 @@ try {
   await page.reload();
   await page.locator("#runtime-state[data-state='active']").waitFor({ timeout: 20000 });
   await page.locator('.nav-button[data-view="project"]').click();
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Playing" }).waitFor({ timeout: 30000 });
   await page.locator("#lantern-tick", { hasText: "Tick 0" }).waitFor();
   await page.locator('[data-action="lantern-restore"]').click();
@@ -180,16 +212,16 @@ try {
   await page.locator('[data-action="add-module"][data-module="org.cgp.play-still"]').click();
   await page.locator('[data-action="save-profile"]').click();
   await page.locator(".api-notice", { hasText: "Saved profile" }).waitFor();
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Refused" }).waitFor({ timeout: 20000 });
   await page.locator('.nav-button[data-view="project"]').click();
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Playing" }).waitFor({ timeout: 30000 });
   const warden = await pixel(page, 330, 330);
   assert.deepEqual(warden, [212, 93, 93]);
-  await page.locator('[data-action="lantern-move"][data-dir="east"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="east"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 1" }).waitFor();
   assert.deepEqual(await pixel(page, 330, 330), [212, 93, 93], "replaced patrol with a still warden");
   await page.locator('[data-action="shutdown"]').click();
@@ -201,7 +233,7 @@ try {
   await page.locator(".api-notice", { hasText: "Saved profile" }).waitFor();
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Refused" }).waitFor({ timeout: 20000 });
   await page.locator("#lantern-note", { hasText: "play.motion" }).waitFor();
   await page.locator('[data-action="shutdown"]').click();
@@ -249,7 +281,7 @@ try {
   await page.locator('[data-action="refresh-project"]').click();
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-note", { hasText: "init-fault refused to start" }).waitFor({ timeout: 20000 });
   await page.locator('[data-action="shutdown"]').click();
   await page.locator("#lantern-phase", { hasText: "Stopped" }).waitFor();
@@ -263,17 +295,17 @@ try {
   await page.locator('.nav-button[data-view="project"]').click();
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Drilling" }).waitFor({ timeout: 30000 });
   const heard = (await tones(page)).length;
-  await page.locator('[data-action="lantern-move"][data-dir="north"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="north"]').click();
   await page.locator("#lantern-audio", { hasText: "98 Hz" }).waitFor({ timeout: 10000 });
   assert.deepEqual((await tones(page)).slice(heard), [98]);
   let drillTick = 1;
   for (const drive of planDrillWin()) {
     drillTick += 1;
     const dir = drive.vx === 1 ? "east" : "south";
-    await page.locator('[data-action="lantern-move"][data-dir="' + dir + '"]').click();
+    await page.locator('[data-action="runtime-act"][data-act="' + dir + '"]').click();
     await page.locator("#lantern-tick", { hasText: "Tick " + drillTick }).waitFor({ timeout: 10000 });
   }
   await page.locator("#lantern-phase", { hasText: "Reached" }).waitFor();
@@ -297,12 +329,37 @@ try {
   await page.reload();
   await page.locator("#runtime-state[data-state='active']").waitFor({ timeout: 20000 });
   await page.locator('.nav-button[data-view="project"]').click();
-  await page.locator('[data-action="launch-stored"]').click();
+  await openStored(page);
   await page.locator("#lantern-phase", { hasText: "Drilling" }).waitFor({ timeout: 30000 });
   await page.locator('[data-action="lantern-restore"]').click();
   await page.locator("#lantern-note", { hasText: "cannot be restored" }).waitFor({ timeout: 10000 });
   const note = await page.locator("#lantern-note").innerText();
   assert.equal(note.includes("Restored"), false, note);
+  await page.locator('[data-action="shutdown"]').click();
+  await page.locator("#lantern-phase", { hasText: "Stopped" }).waitFor();
+  await postProfile(page, {
+    profileId: "org.cgp.studio-project",
+    name: "Moorline",
+    description: "Stored boat",
+    modules: MOOR.map((moduleId) => ({ moduleId, version: "1.0.0" })),
+  });
+  await page.locator('.nav-button[data-view="project"]').click();
+  await page.locator('[data-action="update-lock"]').click();
+  await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
+  await openStored(page);
+  await page.locator("#lantern-phase", { hasText: "Underway" }).waitFor({ timeout: 30000 });
+  let moorNote = await page.locator("#lantern-note").innerText();
+  for (let step = 0; step < 12; step += 1) {
+    if ((await page.locator("#lantern-phase").innerText()).includes("Berthed")) break;
+    const previous = moorNote;
+    await page.locator('[data-action="runtime-act"][data-act="east"]').click();
+    await page.waitForFunction((prior) => (document.querySelector("#lantern-note")?.textContent ?? "") !== prior, previous);
+    moorNote = await page.locator("#lantern-note").innerText();
+  }
+  await page.locator("#lantern-phase", { hasText: "Berthed" }).waitFor({ timeout: 10000 });
+  await page.locator("#lantern-audio", { hasText: "buffer 8000 Hz" }).waitFor();
+  await page.locator('[data-action="lantern-save"]').click();
+  await page.locator("#lantern-note", { hasText: "beside the project profile" }).waitFor();
   await page.locator('[data-action="shutdown"]').click();
   await page.locator("#lantern-phase", { hasText: "Stopped" }).waitFor();
   await page.screenshot({ path: join(temporaryRoot, "studio-drill.png"), fullPage: true });

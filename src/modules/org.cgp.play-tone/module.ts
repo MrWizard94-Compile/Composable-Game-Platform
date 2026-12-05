@@ -13,17 +13,17 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+function payload(input: unknown) {
+  const cue = asRecord(input)?.cue;
+  if (typeof cue !== "string" || !Object.hasOwn(TONES, cue)) throw new Error("Lantern tone cue is unknown.");
+  const tone = TONES[cue];
+  if (!tone) throw new Error("Lantern tone cue is unknown.");
+  return { cue, hz: tone.hz, ms: tone.ms };
+}
+
 export const implementation: ModuleImplementation = {
   register(ctx) {
-    ctx.contribute("play.tone", {
-      id: "tone",
-      payload(input: unknown) {
-        const cue = asRecord(input)?.cue;
-        if (typeof cue !== "string" || !Object.hasOwn(TONES, cue)) throw new Error("Lantern tone cue is unknown.");
-        const tone = TONES[cue];
-        if (!tone) throw new Error("Lantern tone cue is unknown.");
-        return { cue, hz: tone.hz, ms: tone.ms };
-      },
-    });
+    ctx.contribute("play.tone", { id: "tone", payload });
+    ctx.contribute("runtime.tone", { id: "tone", payload });
   },
 };

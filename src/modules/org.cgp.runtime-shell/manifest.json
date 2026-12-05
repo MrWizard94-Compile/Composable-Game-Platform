@@ -1,0 +1,102 @@
+{
+  "moduleId": "org.cgp.runtime-shell",
+  "name": "Runtime Shell",
+  "description": "Owns optional runtime slots. It does not know any game. A composition with no contributors still composes.",
+  "version": "1.0.0",
+  "moduleApi": ">=1.0.0 <2.0.0",
+  "provides": [{ "capability": "runtime.shell", "version": "1.0.0" }],
+  "exposesSlots": [
+    {
+      "slotId": "runtime.seed",
+      "contract": "runtime.seed",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Reset a session. Returning entities asks the studio to seed the simulation ledger. Omitting entities means the module keeps its own state.",
+      "required": false,
+      "mutates": true
+    },
+    {
+      "slotId": "runtime.bindings",
+      "contract": "runtime.bindings",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Action names and the default keyboard map. Devices are names, not hardware APIs.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.act",
+      "contract": "runtime.act",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "One caller-driven action. A sim field is a ledger step the studio must commit. No sim field means the module already applied the action.",
+      "required": false,
+      "mutates": true
+    },
+    {
+      "slotId": "runtime.observe",
+      "contract": "runtime.observe",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Read a committed ledger step and return a cue. Modules that do not use the ledger omit this.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.frame",
+      "contract": "runtime.frame",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Return one frame. The studio paints it and does not interpret game objects.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.status",
+      "contract": "runtime.status",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Phase text, tick line, and whether input should stop.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.tone",
+      "contract": "runtime.tone",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "One cue becomes either an oscillator tone or a PCM buffer. Two providers are ambiguous.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.clock",
+      "contract": "runtime.clock",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "manual or fixed. The studio does not start a timer unless the operator resumes a fixed clock.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.assets",
+      "contract": "runtime.assets",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Package-owned asset names. Bytes stay in the package until a stored session is authorized.",
+      "required": false,
+      "mutates": false
+    },
+    {
+      "slotId": "runtime.panel",
+      "contract": "runtime.panel",
+      "contractVersion": "1.0.0",
+      "kind": "service",
+      "description": "Plain-text lines for a game-owned readout. The studio does not accept HTML.",
+      "required": false,
+      "mutates": false
+    }
+  ],
+  "author": "Composable Game Platform",
+  "license": "MIT"
+}

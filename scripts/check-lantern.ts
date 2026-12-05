@@ -80,21 +80,21 @@ try {
   await page.locator("#lantern-tick", { hasText: "Tick 0" }).waitFor();
   const playerAtStart = await pixel(page, 90, 90);
   assert.deepEqual(playerAtStart, [126, 224, 255], "player glyph");
-  await page.locator('[data-action="lantern-move"][data-dir="north"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="north"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 1" }).waitFor({ timeout: 10000 });
   await page.locator("#lantern-audio", { hasText: "130 Hz" }).waitFor();
   assert.deepEqual(await tones(page), [130]);
   assert.deepEqual(await pixel(page, 90, 90), [126, 224, 255], "north is a wall");
-  await page.locator('[data-action="lantern-move"][data-dir="west"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="west"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 2" }).waitFor();
   assert.deepEqual(await tones(page), [130, 130]);
-  await page.locator('[data-action="lantern-move"][data-dir="east"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="east"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 3" }).waitFor();
   await page.locator("#lantern-audio", { hasText: "440 Hz" }).waitFor();
   assert.deepEqual(await pixel(page, 150, 90), [126, 224, 255], "east moved the player");
-  await page.locator('[data-action="lantern-move"][data-dir="south"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="south"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 4" }).waitFor();
-  await page.locator('[data-action="lantern-move"][data-dir="wait"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="wait"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 5" }).waitFor();
   assert.deepEqual(await pixel(page, 150, 90), [126, 224, 255], "wait did not move the player");
   await page.locator('[data-action="lantern-save"]').click();
@@ -102,7 +102,7 @@ try {
   assert.equal(existsSync(savePath), true);
   const savedTick = JSON.parse(readFileSync(savePath, "utf8")) as { slices: unknown[] };
   assert.ok(savedTick.slices.length > 0);
-  await page.locator('[data-action="lantern-move"][data-dir="wait"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="wait"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 6" }).waitFor();
   await page.locator('[data-action="lantern-restore"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 5" }).waitFor({ timeout: 10000 });
@@ -119,7 +119,7 @@ try {
   await page.locator("#lantern-tick", { hasText: "Tick 5" }).waitFor({ timeout: 10000 });
   await page.locator('[data-action="shutdown"]').click();
   await page.locator("#lantern-phase", { hasText: "Stopped" }).waitFor();
-  assert.equal(await page.locator('[data-action="lantern-move"][data-dir="north"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-action="runtime-act"][data-act="north"]').isDisabled(), true);
   await page.locator('[data-control="lantern-profile"]').selectOption("lantern");
   await page.locator('.lantern-actions [data-action="launch-lantern"]').first().click();
   await page.locator("#lantern-tick", { hasText: "Tick 0" }).waitFor({ timeout: 20000 });
@@ -129,7 +129,7 @@ try {
   await page.locator('[data-control="lantern-profile"]').selectOption("lantern-silent");
   await page.locator('.lantern-actions [data-action="launch-lantern"]').first().click();
   await page.locator("#lantern-phase", { hasText: "Playing" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="lantern-move"][data-dir="east"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="east"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 1" }).waitFor();
   await page.locator("#lantern-audio", { hasText: "No tone module" }).waitFor();
   assert.equal((await tones(page)).length, beforeSilent, "a missing tone service must not start an oscillator");
@@ -139,7 +139,7 @@ try {
   await page.locator("#lantern-phase", { hasText: "Playing" }).waitFor();
   const warden = await pixel(page, 330, 330);
   assert.deepEqual(warden, [212, 93, 93], "still warden");
-  await page.locator('[data-action="lantern-move"][data-dir="east"]').click();
+  await page.locator('[data-action="runtime-act"][data-act="east"]').click();
   await page.locator("#lantern-tick", { hasText: "Tick 1" }).waitFor();
   assert.deepEqual(await pixel(page, 330, 330), [212, 93, 93], "still warden did not patrol");
   const beforeClash = (await tones(page)).length;
@@ -154,13 +154,13 @@ try {
   let tick = 0;
   for (const drive of planLanternWin()) {
     tick += 1;
-    await page.locator('[data-action="lantern-move"][data-dir="' + direction(drive) + '"]').click();
+    await page.locator('[data-action="runtime-act"][data-act="' + direction(drive) + '"]').click();
     await page.locator("#lantern-tick", { hasText: "Tick " + tick }).waitFor({ timeout: 10000 });
   }
   await page.locator("#lantern-phase", { hasText: "Escaped" }).waitFor({ timeout: 20000 });
   await page.locator("#lantern-audio", { hasText: "880 Hz" }).waitFor();
   assert.ok((await tones(page)).includes(880));
-  assert.equal(await page.locator('[data-action="lantern-move"][data-dir="north"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-action="runtime-act"][data-act="north"]').isDisabled(), true);
   assert.equal(statSync(committedShot).mtimeMs, committedShotMtime);
   assert.equal(existsSync(screenshotPath), true);
   assert.deepEqual(errors, []);

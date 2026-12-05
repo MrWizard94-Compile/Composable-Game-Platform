@@ -4,8 +4,14 @@
   "description": "Returns a frequency and a duration for one named cue. It does not play audio and it does not change the ledger.",
   "version": "1.0.0",
   "moduleApi": ">=1.0.0 <2.0.0",
-  "requires": [{ "capability": "play.core", "version": "^1.0.0" }],
-  "connectsTo": [{ "slot": "play.tone", "contract": "play.tone/1" }],
+  "requires": [
+    { "capability": "play.core", "version": "^1.0.0" },
+    { "capability": "runtime.shell", "version": "^1.0.0" }
+  ],
+  "connectsTo": [
+    { "slot": "play.tone", "contract": "play.tone/1" },
+    { "slot": "runtime.tone", "contract": "runtime.tone/1" }
+  ],
   "author": "Composable Game Platform",
   "license": "MIT"
 }

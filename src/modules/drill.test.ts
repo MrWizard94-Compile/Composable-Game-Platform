@@ -20,6 +20,7 @@ import { packagesFor } from "./registry.ts";
 import { advanceSimulation, readSimulation } from "./sim.ts";
 
 const DRILL = [
+  "org.cgp.runtime-shell",
   "org.cgp.sim-core",
   "org.cgp.sim-ledger",
   "org.cgp.sim-bound",

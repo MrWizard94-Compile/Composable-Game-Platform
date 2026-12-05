@@ -31,6 +31,7 @@ import { packagesFor } from "./registry.ts";
 import { advanceSimulation, readSimulation, type SimDrive } from "./sim.ts";
 
 const LANTERN = [
+  "org.cgp.runtime-shell",
   "org.cgp.sim-core",
   "org.cgp.sim-ledger",
   "org.cgp.sim-bound",

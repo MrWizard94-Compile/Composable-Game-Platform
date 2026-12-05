@@ -1,0 +1,40 @@
+{
+  "schema": 2,
+  "publication_mode": "git",
+  "invocation": "CGP goal 003 generalized runtime and production studio",
+  "law_sha": "f0cfa590719718d307bb9a5a814915021f2cc479",
+  "skill": "7.4.0",
+  "scope": "Remove game-id branches from the studio, fix session release and stored-byte trust, separate worker startup from hook time, and run a third game through the same slots. A production engine is not claimed.",
+  "baseline": "e1ca476d14368ef9b6ab6eabcd06c1c30ffa82f2",
+  "claim": "partial",
+  "constitution_evolution": "not applied. A later green retry still does not close an observed timeout. That evidence rule was not drafted into the constitution repository in this invocation.",
+  "stages": [
+    {"stage": "intake", "status": "done", "reason": "Goal 003 was taken as a partial continuation of Goal 002, not as a completed studio."},
+    {"stage": "freeze", "status": "done", "reason": "git ls-remote of Agents-Constitution HEAD matched f0cfa590719718d307bb9a5a814915021f2cc479. SKILL.md at that commit is skill 7.4.0. Product main was e1ca476d14368ef9b6ab6eabcd06c1c30ffa82f2 and matched origin/main. Remote branches were only main."},
+    {"stage": "execute", "status": "done", "reason": "Runtime slots, frame painter, AABB step, Moorline, trust gate, release state, and the load budget are in the tree."},
+    {"stage": "verify", "status": "partial", "reason": "Local Node runtime/play/drill/stress tests and Chromium console:check, console:lantern, and console:studio passed. Windows and macOS studio jobs were added and not executed here. CI on the pushed commit is the remaining browser-matrix evidence."},
+    {"stage": "close", "status": "partial", "reason": "Goal 003 is not complete. Scene editing, a production renderer, gamepad input, browser resource_read, and Windows/macOS Node JavaScript activation remain open."}
+  ],
+  "verification": {
+    "commands": [
+      "node --experimental-strip-types --test src/modules/runtime.test.ts src/modules/play.test.ts src/modules/drill.test.ts",
+      "node --experimental-strip-types --test --test-name-pattern 'worker load|spent host hook' src/foundations/stress.test.ts",
+      "npm run console:check",
+      "npm run console:lantern",
+      "npm run console:studio"
+    ],
+    "studio_launch_ms": 289,
+    "moor_east_to_berthed": "under 1s in the node test; browser reached Berthed and played a buffer at 8000 Hz"
+  },
+  "limitations": [
+    "The frame painter is not a production renderer. There is no scene editor.",
+    "Physics is one AABB step at dt 1. No rotation and no continuous collision.",
+    "Audio is one oscillator or one PCM buffer. No mixer.",
+    "Shipped games use a manual clock. The browser did not run a live fixed interval.",
+    "Stored JavaScript after authorization runs in the page. That is not a sandbox.",
+    "Browser guests still cannot resource_read. The new route is an authorized file GET.",
+    "Windows and macOS Node JavaScript activation still refuses before a lease.",
+    "Moorline's in-process closure is one boat per loaded implementation.",
+    "A later green retry does not erase the earlier Windows load timeout. The load budget split is the fix. It was not proven on Windows in this sandbox."
+  ]
+}

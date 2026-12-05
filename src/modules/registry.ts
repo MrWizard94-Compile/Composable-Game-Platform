@@ -85,8 +85,16 @@ import drillMoveManifest from "./org.cgp.drill-move/manifest.json" with { type: 
 import { implementation as drillMove } from "./org.cgp.drill-move/module.ts";
 import presentToneManifest from "./org.cgp.present-tone/manifest.json" with { type: "json" };
 import { implementation as presentTone } from "./org.cgp.present-tone/module.ts";
+import runtimeShellManifest from "./org.cgp.runtime-shell/manifest.json" with { type: "json" };
+import { implementation as runtimeShell } from "./org.cgp.runtime-shell/module.ts";
+import playRuntimeManifest from "./org.cgp.play-runtime/manifest.json" with { type: "json" };
+import { implementation as playRuntime } from "./org.cgp.play-runtime/module.ts";
+import drillRuntimeManifest from "./org.cgp.drill-runtime/manifest.json" with { type: "json" };
+import { implementation as drillRuntime } from "./org.cgp.drill-runtime/module.ts";
+import moorLineManifest from "./org.cgp.moor-line/manifest.json" with { type: "json" };
+import { implementation as moorLine } from "./org.cgp.moor-line/module.ts";
 
-export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Faults";
+export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Runtime" | "Moor" | "Faults";
 
 export type CatalogEntry = {
   group: ModuleGroup;
@@ -144,6 +152,10 @@ export const CATALOG: readonly CatalogEntry[] = [
   entry("Drill", false, drillCoreManifest, drillCore),
   entry("Drill", false, drillMoveManifest, drillMove),
   entry("Drill", false, presentToneManifest, presentTone),
+  entry("Runtime", false, runtimeShellManifest, runtimeShell),
+  entry("Play", false, playRuntimeManifest, playRuntime),
+  entry("Drill", false, drillRuntimeManifest, drillRuntime),
+  entry("Moor", false, moorLineManifest, moorLine),
   entry("Faults", false, cycleAlphaManifest),
   entry("Faults", false, cycleBetaManifest),
   entry("Faults", false, initFaultManifest, initFault),

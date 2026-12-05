@@ -6,17 +6,13 @@ import { captureSave, restoreSave, type SaveDocument } from "../../src/foundatio
 import { createBrowserWasmBackend } from "../../src/foundations/wasm-browser.ts";
 import { CATALOG, moduleIdOf, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
 import { PROFILES } from "../../src/modules/profiles.ts";
-import { seedLantern } from "../../src/modules/play.ts";
-import { cueFor, judge, PLAYER_ID, type Drive } from "../../src/modules/play-rules.ts";
-import { advanceSimulation, readSimulation } from "../../src/modules/sim.ts";
-import { seedDrill } from "../../src/modules/drill.ts";
-import { cueDrill, judgeDrill, RUNNER_ID } from "../../src/modules/drill-rules.ts";
-import { lanternCanPlay, paintCourt } from "./lantern.ts";
-import { drillCanPlay, paintDrill } from "./drill.ts";
+import { advanceSimulation, readSimulation, seedSimulation } from "../../src/modules/sim.ts";
+import { clockIntervalMs, type RuntimeClock } from "../../src/modules/schedule.ts";
+import { frameError, type Frame } from "../../src/modules/frame.ts";
+import { paintFrame } from "./frame-view.ts";
 
 type View = "overview" | "play" | "profiles" | "modules" | "composition" | "catalog" | "store" | "project" | "diagnostics" | "settings";
 type ModuleFilter = "all" | "baseline" | "javascript" | "wasm" | "manifest-only";
-type PlayMode = "none" | "lantern" | "drill";
 type StoreEntry = { moduleId: string; version: string; runtime: string; packageTreeDigest: string; artifactDigest: string; files: string[] };
 type StagedEntry = { name: string; valid: boolean; moduleId?: string; version?: string; runtime?: string; packageTreeDigest?: string; errors?: string[] };
 type ProfileDraft = { profileId: string; name: string; description: string; modules: Array<{ moduleId: string; version: string }> };
@@ -57,28 +53,30 @@ let lanternAudio = "No tone has been requested.";
 let lanternPhase = "Not seeded";
 let lanternCollected = 0;
 let lanternTick = 0;
-let lanternEntities: Array<{ id: string; x: number; y: number }> | undefined;
+let statusDetail = "Tick 0";
 let moveBusy = false;
 let audioContext: AudioContext | undefined;
-let playMode: PlayMode = "none";
 let playSource: "bundled" | "stored" = "bundled";
-let toneSlot = "play.tone";
 let storedSessionId: string | undefined;
 let sessionBytes = 0;
-const LANTERN_DIRS: Record<string, Drive> = {
-  north: { id: PLAYER_ID, vx: 0, vy: -1 },
-  south: { id: PLAYER_ID, vx: 0, vy: 1 },
-  west: { id: PLAYER_ID, vx: -1, vy: 0 },
-  east: { id: PLAYER_ID, vx: 1, vy: 0 },
-  wait: { id: PLAYER_ID, vx: 0, vy: 0 }
-};
-const DRILL_DIRS: Record<string, Drive> = {
-  north: { id: RUNNER_ID, vx: 0, vy: -1 },
-  south: { id: RUNNER_ID, vx: 0, vy: 1 },
-  west: { id: RUNNER_ID, vx: -1, vy: 0 },
-  east: { id: RUNNER_ID, vx: 1, vy: 0 },
-  wait: { id: RUNNER_ID, vx: 0, vy: 0 }
-};
+let runtimeTitle = "Runtime";
+let runtimeActions: Array<{ id: string; label: string }> = [];
+let runtimeKeys: Record<string, string> = {};
+let keyOverrides: Record<string, string> = {};
+let captureKey = false;
+let runtimeTerminal = false;
+let runtimeFrame: Frame | undefined;
+let runtimeAssets: Array<{ path: string; kind: string; label: string; text?: string }> = [];
+let runtimeLines: string[] = [];
+let clockMode: RuntimeClock = { mode: "manual" };
+let clockTimer: number | undefined;
+let storedTrust: "none" | "pending" | "authorized" = "none";
+let releaseFailed = false;
+let releaseFlight: Promise<void> | undefined;
+let pendingModules: SessionModule[] | undefined;
+let sessionResources: Array<{ moduleId: string; path: string }> = [];
+let lastEntities: Array<{ id: string; x: number; y: number }> | undefined;
+const SESSION_KEY = "cgp-session";
 async function apiRequest<T extends { ok?: boolean; error?: string }>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     cache: "no-store",
@@ -261,7 +259,7 @@ const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" |
 ];
 const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: string }> = {
   overview: { eyebrow: "Workspace", title: "Platform overview", description: "A live view of the bundled examples, composition state, and host diagnostics." },
-  play: { eyebrow: "Workspace", title: "Lantern Court", description: "A reference game composed from modules. Movement, collision, the warden, and the ledger are not drawn by the host." },
+  play: { eyebrow: "Workspace", title: "Runtime", description: "The studio calls runtime slots supplied by the composition. It does not select a game by module id." },
   profiles: { eyebrow: "Workspace", title: "Composition profiles", description: "Choose an exact set of module versions. Profiles do not upgrade or select versions automatically." },
   modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CGP checkout." },
   composition: { eyebrow: "Workspace", title: "Composition", description: "Resolve a profile through Foundations and inspect its modules, slots, dependencies, and runtime state." },
@@ -273,24 +271,11 @@ const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: str
 };
 function shellCopy(): { eyebrow: string; title: string; description: string } {
   if (activeView !== "play") return VIEW_COPY[activeView];
-  const ids = activeComposition?.order ?? [];
-  const drill = playMode === "drill" || ids.some((id) => id.includes("drill"));
-  const lantern = playMode === "lantern" || ids.some((id) => id.includes("play-court") || id.includes("play-patrol") || id.includes("play-still"));
-  if (drill && playMode !== "lantern") {
-    return {
-      eyebrow: "Workspace",
-      title: "Gate Drill",
-      description: "A second composition. Shared motion and the occupancy painter draw the runner, pit, and gate. This is not Lantern Court and it is not a general engine.",
-    };
-  }
-  if (playSource === "stored" && !lantern) {
-    return {
-      eyebrow: "Workspace",
-      title: "Stored composition",
-      description: "This console labels only Lantern Court and Gate Drill. The step is still the packaged system.",
-    };
-  }
-  return VIEW_COPY.play;
+  return {
+    eyebrow: "Workspace",
+    title: runtimeTitle,
+    description: "Presentation, input, and status come from runtime slots. A module id is not a game switch.",
+  };
 }
 
 function renderShell() {
@@ -406,28 +391,32 @@ function renderProject() {
   const resolved = projectResolution?.modules.length ? projectResolution.modules.map((item) => '<tr><td><span class="table-primary">' + esc(item.moduleId) + '</span><span class="table-secondary">' + esc(item.version) + "</span></td><td>" + esc(item.runtime) + '</td><td><span class="cgp-badge cgp-badge--success">Bytes verified</span></td><td><span class="digest-text">' + esc(item.packageTreeDigest) + '</span><span class="table-secondary">Artifact ' + esc(item.artifactDigest) + "</span></td></tr>").join("") : '<tr><td colspan="4">Lock has not been resolved in this session.</td></tr>';
   const lockState = projectInfo.lockError ? '<span class="cgp-badge cgp-badge--error">Unreadable lockfile</span>' : projectInfo.lockExists ? '<span class="cgp-badge cgp-badge--info">Lockfile present</span>' : '<span class="cgp-badge cgp-badge--warning">No lockfile yet</span>';
   const creating = projectInfo.profile === null;
-  return '<div class="dashboard-grid"><article class="cgp-panel"><div class="panel-heading"><div><h2>' + esc(draft.name || "New project") + "</h2><p>" + esc(draft.profileId) + "</p></div>" + lockState + '</div><div class="panel-body"><div class="detail-list">' + (creating ? '<label class="search-control">Profile id<input id="profile-id" class="cgp-control" data-control="profile-id" value="' + esc(draft.profileId) + '"></label>' : "") + '<label class="search-control">Name<input id="profile-name" class="cgp-control" data-control="profile-name" value="' + esc(draft.name) + '"></label><label class="search-control">Description<input id="profile-description" class="cgp-control" data-control="profile-description" value="' + esc(draft.description) + '"></label><div class="detail-row"><span class="detail-label">Profile file</span><strong class="detail-value">' + esc(projectInfo.profilePath) + '</strong></div><div class="detail-row"><span class="detail-label">Lockfile</span><strong class="detail-value">' + esc(projectInfo.lockPath ?? "Not configured") + '</strong></div><div class="detail-row"><span class="detail-label">Pinned modules</span><strong class="detail-value">' + draft.modules.length + '</strong></div><div class="detail-row"><span class="detail-label">Lock entries</span><strong class="detail-value">' + (lockPreview?.modules?.length ?? "\u2014") + '</strong></div></div><div class="profile-pin-list">' + pins + '</div><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="save-profile"' + (apiBusy ? " disabled" : "") + '>Save profile</button><button class="cgp-button cgp-button--secondary" type="button" data-action="refresh-project"' + (apiBusy ? " disabled" : "") + '>Reload project</button><button class="cgp-button cgp-button--secondary" type="button" data-action="export-profile">Export profile</button><label class="cgp-button cgp-button--secondary">Import profile<input id="import-profile" data-control="import-profile" type="file" accept="application/json,.json" hidden></label></div></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Lockfile actions</h2><p>Exact package identities, verified against stored bytes.</p></div></div><div class="panel-body lock-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="' + (projectInfo.lockExists ? "update-lock" : "create-lock") + '" ' + (apiBusy ? "disabled" : "") + ">" + (projectInfo.lockExists ? "Update lockfile" : "Generate lockfile") + '</button><button class="cgp-button cgp-button--secondary" type="button" data-action="resolve-lock" ' + (!projectInfo.lockExists || apiBusy ? "disabled" : "") + '>Verify & resolve lock</button><button class="cgp-button cgp-button--primary" type="button" data-action="launch-stored"' + (apiBusy ? " disabled" : "") + ">Launch stored project</button>" + (projectInfo.lockError ? '<p class="api-error">' + esc(projectInfo.lockError) + "</p>" : "") + '<p class="table-secondary">Updating a lockfile replaces its recorded digests only after all exact releases are found and verified in the store.</p><p class="table-secondary">Launch copies verified package bytes into this page and keeps the composition-lease token on the server. Node JavaScript activation stays refused on Windows and macOS before a lease. This button does not change that refusal. The readout labels for Lantern Court and Gate Drill use the reference rules shipped with this console. A replaced rules module can disagree with those labels. The step itself is the packaged system.</p></div></article></div>' + (apiNotice ? '<div class="diagnostic-item api-notice">' + esc(apiNotice) + "</div>" : "") + '<article class="cgp-panel" style="margin-top:16px"><div class="panel-heading"><div><h2>Installed modules</h2><p>Add a registered package version to the profile. Saving does not lock it.</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Runtime</th><th></th></tr></thead><tbody>' + available + '</tbody></table></div></article><article class="cgp-panel" style="margin-top:16px"><div class="panel-heading"><div><h2>Verified lock resolution</h2><p>' + (projectResolution ? esc(projectResolution.modules.length + " exact package(s) resolved") : "No verification result for this session") + '</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Runtime</th><th>Integrity</th><th>Digests</th></tr></thead><tbody>' + resolved + "</tbody></table></div></article>";
+  return '<div class="dashboard-grid"><article class="cgp-panel"><div class="panel-heading"><div><h2>' + esc(draft.name || "New project") + "</h2><p>" + esc(draft.profileId) + "</p></div>" + lockState + '</div><div class="panel-body"><div class="detail-list">' + (creating ? '<label class="search-control">Profile id<input id="profile-id" class="cgp-control" data-control="profile-id" value="' + esc(draft.profileId) + '"></label>' : "") + '<label class="search-control">Name<input id="profile-name" class="cgp-control" data-control="profile-name" value="' + esc(draft.name) + '"></label><label class="search-control">Description<input id="profile-description" class="cgp-control" data-control="profile-description" value="' + esc(draft.description) + '"></label><div class="detail-row"><span class="detail-label">Profile file</span><strong class="detail-value">' + esc(projectInfo.profilePath) + '</strong></div><div class="detail-row"><span class="detail-label">Lockfile</span><strong class="detail-value">' + esc(projectInfo.lockPath ?? "Not configured") + '</strong></div><div class="detail-row"><span class="detail-label">Pinned modules</span><strong class="detail-value">' + draft.modules.length + '</strong></div><div class="detail-row"><span class="detail-label">Lock entries</span><strong class="detail-value">' + (lockPreview?.modules?.length ?? "\u2014") + '</strong></div></div><div class="profile-pin-list">' + pins + '</div><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="save-profile"' + (apiBusy ? " disabled" : "") + '>Save profile</button><button class="cgp-button cgp-button--secondary" type="button" data-action="refresh-project"' + (apiBusy ? " disabled" : "") + '>Reload project</button><button class="cgp-button cgp-button--secondary" type="button" data-action="export-profile">Export profile</button><label class="cgp-button cgp-button--secondary">Import profile<input id="import-profile" data-control="import-profile" type="file" accept="application/json,.json" hidden></label></div></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Lockfile actions</h2><p>Exact package identities, verified against stored bytes.</p></div></div><div class="panel-body lock-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="' + (projectInfo.lockExists ? "update-lock" : "create-lock") + '" ' + (apiBusy ? "disabled" : "") + ">" + (projectInfo.lockExists ? "Update lockfile" : "Generate lockfile") + '</button><button class="cgp-button cgp-button--secondary" type="button" data-action="resolve-lock" ' + (!projectInfo.lockExists || apiBusy ? "disabled" : "") + '>Verify & resolve lock</button><button class="cgp-button cgp-button--primary" type="button" data-action="launch-stored"' + (apiBusy ? " disabled" : "") + ">Launch stored project</button>" + (projectInfo.lockError ? '<p class="api-error">' + esc(projectInfo.lockError) + "</p>" : "") + '<p class="table-secondary">Updating a lockfile replaces its recorded digests only after all exact releases are found and verified in the store.</p><p class="table-secondary">Launch copies verified package bytes into this page only after trusted-development authorization. That execution is in this page. It is not a sandbox. Node JavaScript activation stays refused on Windows and macOS before a lease.</p></div></article></div>' + (apiNotice ? '<div class="diagnostic-item api-notice">' + esc(apiNotice) + "</div>" : "") + '<article class="cgp-panel" style="margin-top:16px"><div class="panel-heading"><div><h2>Installed modules</h2><p>Add a registered package version to the profile. Saving does not lock it.</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Runtime</th><th></th></tr></thead><tbody>' + available + '</tbody></table></div></article><article class="cgp-panel" style="margin-top:16px"><div class="panel-heading"><div><h2>Verified lock resolution</h2><p>' + (projectResolution ? esc(projectResolution.modules.length + " exact package(s) resolved") : "No verification result for this session") + '</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Runtime</th><th>Integrity</th><th>Digests</th></tr></thead><tbody>' + resolved + "</tbody></table></div></article>";
 }
 function renderPlay() {
-  const running = !!activeComposition?.runtimeActive && !activeComposition.quiesced && (playMode === "lantern" || playMode === "drill") && !!lanternEntities;
-  const terminal = lanternPhase === "win" || lanternPhase === "lose";
-  const locked = busy || moveBusy || !running || terminal;
+  const running = !!activeComposition?.runtimeActive && !activeComposition.quiesced && slotReady("runtime.act");
+  const locked = busy || moveBusy || !running || runtimeTerminal || storedTrust === "pending";
   const canStop = !!activeComposition?.runtimeActive && !activeComposition.quiesced || !!storedSessionId;
-  const options = ["lantern", "drill", "lantern-still", "lantern-silent", "lantern-clash"].map((id) => {
-    const item = PROFILES.find((profile) => profile.id === id);
-    const name = item?.profile.name ?? id;
-    return '<option value="' + esc(id) + '"' + (selectedProfileId === id ? " selected" : "") + ">" + esc(name) + "</option>";
-  }).join("");
+  const options = PROFILES.filter((item) => item.profile.modules.some((module) => module.moduleId === "org.cgp.runtime-shell")).map((item) => '<option value="' + esc(item.id) + '"' + (selectedProfileId === item.id ? " selected" : "") + ">" + esc(item.profile.name) + "</option>").join("");
   const modules = activeComposition?.order.length ? activeComposition.order.map((id) => "<li>" + esc(id) + "</li>").join("") : "<li>No composition is active.</li>";
-  const diagnostics = [
-    ...compositionNotes,
-    ...activeComposition?.diagnostics.map((item) => item.message) ?? []
-  ];
+  const diagnostics = [...compositionNotes, ...activeComposition?.diagnostics.map((item) => item.message) ?? []];
   const diagnosticText = diagnostics.length ? diagnostics.map((item) => '<div class="diagnostic-item">' + esc(item) + "</div>").join("") : '<div class="notice-empty">No composition diagnostics.</div>';
-  const phaseLabel = playMode === "drill" ? lanternPhase === "win" ? "Reached" : lanternPhase === "lose" ? "Pitted" : lanternPhase === "play" ? "Drilling" : lanternPhase : lanternPhase === "win" ? "Escaped" : lanternPhase === "lose" ? "Caught" : lanternPhase === "play" ? "Playing" : lanternPhase;
-  const tickLabel = playMode === "drill" ? "Tick " + lanternTick + " \xB7 gate" : "Tick " + lanternTick + " \xB7 lamps " + lanternCollected + "/3";
-  const boardLabel = playMode === "drill" ? "Gate Drill board" : "Lantern Court board";
-  return '<div class="lantern-layout"><div><canvas id="lantern-board" class="lantern-board" width="420" height="420" aria-label="' + boardLabel + '"></canvas><div class="lantern-pad" role="group" aria-label="Move"><span></span><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="north"' + (locked ? " disabled" : "") + '>North</button><span></span><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="west"' + (locked ? " disabled" : "") + '>West</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="south"' + (locked ? " disabled" : "") + '>South</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="east"' + (locked ? " disabled" : "") + '>East</button></div><div class="lantern-actions"><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-move" data-dir="wait"' + (locked ? " disabled" : "") + '>Wait</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-save"' + (!running || busy || moveBusy ? " disabled" : "") + '>Save</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-restore"' + (!lanternSave || !running || busy || moveBusy ? " disabled" : "") + '>Restore</button><button class="cgp-button cgp-button--secondary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Restart</button><button class="cgp-button cgp-button--secondary" type="button" data-action="shutdown"' + (!canStop ? " disabled" : "") + '>Stop</button></div></div><div class="lantern-readout"><article class="cgp-panel"><div class="panel-heading"><div><h2 id="lantern-phase">' + esc(phaseLabel) + '</h2><p id="lantern-tick">' + esc(tickLabel) + '</p></div></div><div class="panel-body"><label class="search-control">Bundled profile<select data-control="lantern-profile">' + options + '</select></label><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Launch</button></div><p id="lantern-note">' + esc(lanternNote) + '</p><p id="lantern-audio">' + esc(lanternAudio) + '</p><p class="table-secondary" id="play-source">' + (playSource === "stored" ? "Source: stored project" + (storedSessionId ? " \xB7 session " + esc(storedSessionId) + " \xB7 " + sessionBytes + " bytes" : "") : "Source: bundled catalog") + (saveOnDisk ? " \xB7 save on disk" : "") + '</p></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Installed modules</h2><p>Exact modules in this composition</p></div></div><div class="panel-body"><ul>' + modules + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Diagnostics</h2><p>Host messages for the current composition</p></div></div><div class="panel-body">' + diagnosticText + "</div></article></div></div>";
+  const compass = ["north", "west", "south", "east"];
+  const hasCompass = compass.every((id) => runtimeActions.some((action) => action.id === id));
+  const button = (action: { id: string; label: string }) => '<button class="cgp-button cgp-button--secondary" type="button" data-action="runtime-act" data-act="' + esc(action.id) + '"' + (locked ? " disabled" : "") + ">" + esc(action.label) + "</button>";
+  const pad = hasCompass ? '<div class="lantern-pad" role="group" aria-label="Move"><span></span>' + button(runtimeActions.find((item) => item.id === "north")!) + "<span></span>" + button(runtimeActions.find((item) => item.id === "west")!) + button(runtimeActions.find((item) => item.id === "south")!) + button(runtimeActions.find((item) => item.id === "east")!) + "</div>" : "";
+  const extras = runtimeActions.filter((item) => !hasCompass || !compass.includes(item.id)).map(button).join("");
+  const remap = runtimeActions.length ? '<label class="search-control">Remap action<select data-control="remap-action">' + runtimeActions.map((item) => '<option value="' + esc(item.id) + '">' + esc(item.label) + "</option>").join("") + '</select></label><button class="cgp-button cgp-button--secondary" type="button" data-action="capture-key"' + (locked ? " disabled" : "") + ">" + (captureKey ? "Press a key" : "Capture key") + "</button>" : "";
+  const clockText = clockMode.mode === "manual" ? "Manual clock. The studio does not start a timer. Each action is one caller-driven step." : "Fixed clock at " + clockMode.hz + " Hz. Resume starts it. Pause stops it. Step asks for one action named step.";
+  const clockButtons = clockMode.mode === "fixed" ? '<button class="cgp-button cgp-button--secondary" type="button" data-action="clock-resume"' + (locked ? " disabled" : "") + '>Resume</button><button class="cgp-button cgp-button--secondary" type="button" data-action="clock-pause">Pause</button><button class="cgp-button cgp-button--secondary" type="button" data-action="clock-step"' + (locked ? " disabled" : "") + ">Step</button>" : "";
+  const assets = runtimeAssets.length ? runtimeAssets.map((item) => {
+    const listed = sessionResources.find((resource) => resource.path === item.path);
+    const load = storedTrust === "authorized" && listed ? '<button class="cgp-button cgp-button--secondary" type="button" data-action="load-asset" data-module="' + esc(listed.moduleId) + '" data-path="' + esc(item.path) + '">Load</button>' : "";
+    return "<li>" + esc(item.label) + " · " + esc(item.kind) + " · " + esc(item.path) + (item.text ? " · " + esc(item.text) : "") + " " + load + "</li>";
+  }).join("") : "<li>No runtime assets.</li>";
+  const lines = runtimeLines.length ? runtimeLines.map((line) => "<p>" + esc(line) + "</p>").join("") : "";
+  const trust = storedTrust === "pending" ? '<div class="status-banner"><div><strong>Trusted development execution</strong><p id="trust-copy">This is not a sandbox. Stored JavaScript runs in this page only after you authorize it. Package bytes are not fetched before that.</p><button class="cgp-button cgp-button--primary" type="button" data-action="authorize-stored" data-session="' + esc(storedSessionId ?? "") + '"' + (busy ? " disabled" : "") + ">Authorize trusted development</button></div></div>" : "";
+  return '<div class="lantern-layout"><div><canvas id="lantern-board" class="lantern-board" width="420" height="420" aria-label="Runtime frame"></canvas>' + pad + '<div class="lantern-actions">' + extras + '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-save"' + (!running || busy || moveBusy ? " disabled" : "") + '>Save</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-restore"' + (!lanternSave || !running || busy || moveBusy ? " disabled" : "") + '>Restore</button><button class="cgp-button cgp-button--secondary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Restart</button><button class="cgp-button cgp-button--secondary" type="button" data-action="shutdown"' + (!canStop ? " disabled" : "") + '>Stop</button></div></div><div class="lantern-readout">' + trust + '<article class="cgp-panel"><div class="panel-heading"><div><h2 id="lantern-phase">' + esc(lanternPhase) + '</h2><p id="lantern-tick">' + esc(lanternTickLabel()) + '</p></div></div><div class="panel-body"><label class="search-control">Bundled profile<select data-control="lantern-profile">' + options + '</select></label><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Launch</button></div>' + remap + '<p id="lantern-note">' + esc(lanternNote) + '</p><p id="lantern-audio">' + esc(lanternAudio) + '</p>' + lines + '<p class="table-secondary" id="play-source">' + (playSource === "stored" ? "Source: stored project" + (storedSessionId ? " · session " + esc(storedSessionId) + " · " + sessionBytes + " bytes" : "") + (storedTrust === "authorized" ? " · trusted development execution" : "") : "Source: bundled catalog") + (saveOnDisk ? " · save on disk" : "") + "</p></div></article><article class=\"cgp-panel\"><div class=\"panel-heading\"><div><h2>Simulation</h2><p id=\"runtime-clock\">" + esc(clockText) + '</p></div></div><div class="panel-body lantern-actions">' + clockButtons + '</div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Assets</h2><p>Names from runtime.assets. Stored bytes load only after authorization.</p></div></div><div class="panel-body"><ul id="runtime-assets">' + assets + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Installed modules</h2><p>Exact modules in this composition</p></div></div><div class="panel-body"><ul>' + modules + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Diagnostics</h2><p>Host messages for the current composition</p></div></div><div class="panel-body">' + diagnosticText + "</div></article></div></div>";
 }
 function renderView() {
   switch (activeView) {
@@ -453,258 +442,427 @@ function renderView() {
       return renderSettings();
   }
 }
+function slotReady(id: string): boolean {
+  const slot = activeComposition?.slots.find((item) => item.slotId === id);
+  return !!slot && slot.status === "ok" && slot.contributors.length > 0;
+}
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+function lanternTickLabel(): string {
+  return statusDetail;
+}
+function pauseClock(): void {
+  if (clockTimer !== undefined) window.clearInterval(clockTimer);
+  clockTimer = undefined;
+}
 function render() {
   renderShell();
   if (activeView === "play") {
     const canvas = app?.querySelector<HTMLCanvasElement>("#lantern-board");
-    if (canvas) {
-      if (playMode === "drill") paintDrill(canvas, lanternEntities);
-      else paintCourt(canvas, lanternEntities);
-    }
+    if (canvas) paintFrame(canvas, runtimeFrame);
   }
 }
-async function refreshLantern() {
-  
-    if (!activeComposition?.runtimeActive || activeComposition.quiesced) {
-      lanternEntities = void 0;
+async function loadDescriptors(): Promise<void> {
+  if (!activeComposition) return;
+  if (slotReady("runtime.bindings")) {
+    const report = await callService(activeComposition, "runtime.bindings", {});
+    const row = report.ok ? recordOf(report.output) : undefined;
+    const actions = Array.isArray(row?.actions) ? row.actions : [];
+    runtimeActions = actions.flatMap((item) => {
+      const action = recordOf(item);
+      if (!action || typeof action.id !== "string" || typeof action.label !== "string") return [];
+      return [{ id: action.id, label: action.label }];
+    });
+    runtimeKeys = {};
+    const keys = recordOf(row?.keys);
+    if (keys) for (const [key, value] of Object.entries(keys)) if (typeof value === "string") runtimeKeys[key] = value;
+  } else runtimeActions = [];
+  if (slotReady("runtime.clock")) {
+    const report = await callService(activeComposition, "runtime.clock", {});
+    const row = report.ok ? recordOf(report.output) : undefined;
+    clockMode = row?.mode === "fixed" && typeof row.hz === "number" ? { mode: "fixed", hz: row.hz } : { mode: "manual" };
+  } else clockMode = { mode: "manual" };
+  if (slotReady("runtime.assets")) {
+    const report = await callService(activeComposition, "runtime.assets", {});
+    const listed = report.ok ? recordOf(report.output)?.assets : undefined;
+    runtimeAssets = Array.isArray(listed) ? listed.flatMap((item) => {
+      const asset = recordOf(item);
+      if (!asset || typeof asset.path !== "string" || typeof asset.kind !== "string" || typeof asset.label !== "string") return [];
+      return [{ path: asset.path, kind: asset.kind, label: asset.label, ...(typeof asset.text === "string" ? { text: asset.text } : {}) }];
+    }) : [];
+  } else runtimeAssets = [];
+  if (slotReady("runtime.panel")) {
+    const report = await callService(activeComposition, "runtime.panel", {});
+    const lines = report.ok ? recordOf(report.output)?.lines : undefined;
+    runtimeLines = Array.isArray(lines) ? lines.filter((item): item is string => typeof item === "string") : [];
+  } else runtimeLines = [];
+}
+async function refreshRuntime(): Promise<void> {
+  if (!activeComposition?.runtimeActive || activeComposition.quiesced) {
+    runtimeFrame = undefined;
+    lastEntities = undefined;
+    if (lanternPhase !== "Refused" && lanternPhase !== "Authorize" && lanternPhase !== "Opening") {
       lanternPhase = activeComposition ? "Stopped" : "Not seeded";
-      lanternTick = 0;
-      return;
     }
+    return;
+  }
+  if (slotReady("sim.read")) {
     const read = await readSimulation(activeComposition);
     if (!read.ok) {
       lanternNote = read.reason;
-      lanternEntities = void 0;
       lanternPhase = "Unread";
+      lastEntities = undefined;
       return;
     }
     lanternTick = read.state.tick;
-    lanternEntities = read.state.entities;
-    try {
-      if (playMode === "drill") {
-        lanternPhase = judgeDrill(read.state.entities);
-        lanternCollected = 0;
-      } else if (playMode === "lantern") {
-        const judged = judge(read.state.entities);
-        lanternPhase = judged.phase;
-        lanternCollected = judged.collected;
-      } else {
-        lanternPhase = "Composed";
-        lanternCollected = 0;
-      }
-    } catch (error2) {
-      lanternPhase = playMode === "drill" ? "Not a drill" : "Not a court";
-      lanternCollected = 0;
-      lanternNote = error2 instanceof Error ? error2.message : String(error2);
+    lastEntities = read.state.entities.map((item) => ({ ...item }));
+  }
+  if (slotReady("runtime.status")) {
+    const report = await callService(activeComposition, "runtime.status", { entities: lastEntities, tick: lanternTick });
+    const row = report.ok ? recordOf(report.output) : undefined;
+    if (row && typeof row.phase === "string" && typeof row.detail === "string") {
+      lanternPhase = row.phase;
+      statusDetail = row.detail;
+      runtimeTerminal = row.terminal === true;
+      if (typeof row.title === "string") runtimeTitle = row.title;
+    } else lanternNote = report.ok ? "Runtime status was not text." : report.reason ?? "Runtime status failed.";
+  }
+  if (slotReady("runtime.frame")) {
+    const report = await callService(activeComposition, "runtime.frame", { entities: lastEntities, tick: lanternTick });
+    if (report.ok && !frameError(report.output)) runtimeFrame = report.output as Frame;
+    else {
+      runtimeFrame = undefined;
+      lanternNote = report.ok ? frameError(report.output) ?? "Frame was refused." : report.reason ?? "Frame failed.";
     }
-  
+  }
 }
-async function soundCue(cue: string): Promise<void> {
-  
-    if (!activeComposition) return;
-    const report = await callService(activeComposition, toneSlot, { cue });
-    if (!report.ok) {
-      lanternAudio = report.message ?? "No tone module is connected.";
-      return;
+async function bootRuntime(): Promise<void> {
+  pauseClock();
+  runtimeTerminal = false;
+  lastEntities = undefined;
+  runtimeFrame = undefined;
+  if (!activeComposition?.runtimeActive) {
+    lanternPhase = "Refused";
+    lanternNote = activeComposition?.diagnostics.map((item) => item.message).join(" ") || "Composition refused.";
+    runtimeTitle = "Refused";
+    runtimeActions = [];
+    return;
+  }
+  if (!slotReady("runtime.seed")) {
+    lanternPhase = "Composed";
+    lanternNote = "This composition has no runtime.";
+    runtimeTitle = "Runtime";
+    runtimeActions = [];
+    return;
+  }
+  const seeded = await callService(activeComposition, "runtime.seed", {});
+  if (!seeded.ok) {
+    lanternPhase = "Refused";
+    lanternNote = seeded.reason ?? "Runtime seed failed.";
+    return;
+  }
+  const entities = recordOf(seeded.output)?.entities;
+  if (Array.isArray(entities)) {
+    for (const entity of entities) {
+      const row = recordOf(entity);
+      if (!row || typeof row.id !== "string" || typeof row.x !== "number" || typeof row.y !== "number") {
+        lanternPhase = "Refused";
+        lanternNote = "Runtime seed returned an entity the ledger cannot store.";
+        return;
+      }
+      const planted = await seedSimulation(activeComposition, { id: row.id, x: row.x, y: row.y });
+      if (!planted.ok) {
+        lanternPhase = "Refused";
+        lanternNote = planted.reason;
+        return;
+      }
     }
-    const output = report.output;
-    const row = output && typeof output === "object" ? output as { hz?: unknown; ms?: unknown; cue?: unknown } : undefined;
-    if (!row || typeof row.hz !== "number" || typeof row.ms !== "number") {
-      lanternAudio = "Tone module returned an unexpected value.";
-      return;
-    }
-    lanternAudio = String(row.cue ?? cue) + " \xB7 " + row.hz + " Hz \xB7 " + row.ms + " ms";
-    const Context = window.AudioContext;
-    if (!Context) return;
+  }
+  await loadDescriptors();
+  lanternAudio = "No tone has been requested.";
+  lanternNote = "Runtime seeded.";
+  await refreshRuntime();
+}
+async function soundCue(cue: string | undefined): Promise<void> {
+  if (!cue || !activeComposition) return;
+  const slot = slotReady("runtime.tone") ? "runtime.tone" : slotReady("play.tone") ? "play.tone" : slotReady("present.tone") ? "present.tone" : undefined;
+  if (!slot) {
+    lanternAudio = "No tone module is connected.";
+    return;
+  }
+  const report = await callService(activeComposition, slot, { cue });
+  if (!report.ok) {
+    lanternAudio = "No tone module is connected.";
+    return;
+  }
+  const row = recordOf(report.output);
+  const Context = window.AudioContext;
+  if (row && Array.isArray(row.pcm) && typeof row.sampleRate === "number") {
+    const samples = row.pcm.filter((item): item is number => typeof item === "number" && Number.isFinite(item));
+    lanternAudio = "buffer " + row.sampleRate + " Hz";
+    if (!Context || samples.length === 0) return;
     if (!audioContext) audioContext = new Context();
     if (audioContext.state === "suspended") await audioContext.resume();
-    const oscillator = audioContext.createOscillator();
+    const buffer = audioContext.createBuffer(1, samples.length, row.sampleRate);
+    buffer.getChannelData(0).set(Float32Array.from(samples));
+    const source = audioContext.createBufferSource();
     const gain = audioContext.createGain();
-    oscillator.type = "square";
-    oscillator.frequency.value = row.hz;
-    gain.gain.setValueAtTime(0.04, audioContext.currentTime);
-    gain.gain.exponentialRampToValueAtTime(1e-3, audioContext.currentTime + row.ms / 1e3);
-    oscillator.connect(gain);
+    source.buffer = buffer;
+    gain.gain.value = typeof row.gain === "number" ? row.gain : 0.2;
+    source.connect(gain);
     gain.connect(audioContext.destination);
-    oscillator.start();
-    oscillator.stop(audioContext.currentTime + row.ms / 1e3);
-  
+    source.start();
+    return;
+  }
+  if (!row || typeof row.hz !== "number" || typeof row.ms !== "number") {
+    lanternAudio = "Tone module returned an unexpected value.";
+    return;
+  }
+  lanternAudio = String(row.cue ?? cue) + " · " + row.hz + " Hz · " + row.ms + " ms";
+  if (!Context) return;
+  if (!audioContext) audioContext = new Context();
+  if (audioContext.state === "suspended") await audioContext.resume();
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  oscillator.type = "square";
+  oscillator.frequency.value = row.hz;
+  gain.gain.setValueAtTime(0.04, audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + row.ms / 1000);
+  oscillator.connect(gain);
+  gain.connect(audioContext.destination);
+  oscillator.start();
+  oscillator.stop(audioContext.currentTime + row.ms / 1000);
 }
-async function moveLantern(direction: string): Promise<void> {
-  
-    const input = playMode === "drill" ? DRILL_DIRS[direction] : LANTERN_DIRS[direction];
-    if (!input || moveBusy || busy || !activeComposition?.runtimeActive || playMode !== "lantern" && playMode !== "drill") return;
-    if (lanternPhase === "win" || lanternPhase === "lose" || !lanternEntities) return;
-    moveBusy = true;
-    const before = lanternEntities.map((item) => ({ ...item }));
-    render();
-    try {
-      const step = await advanceSimulation(activeComposition, { tick: lanternTick + 1, delta: 1, inputs: [input] });
-      if (!step.ok) lanternNote = step.reason;
-      else {
-        const cue = playMode === "drill" ? cueDrill(before, step.entities, input) : cueFor(before, step.entities, input);
-        lanternNote = "Tick " + step.tick + " committed.";
-        await soundCue(cue);
+async function actRuntime(action: string): Promise<void> {
+  if (!action || moveBusy || busy || !activeComposition?.runtimeActive || !slotReady("runtime.act") || runtimeTerminal) return;
+  moveBusy = true;
+  const before = lastEntities?.map((item) => ({ ...item }));
+  render();
+  try {
+    const report = await callService(activeComposition, "runtime.act", { action, tick: lanternTick });
+    if (!report.ok) lanternNote = report.reason ?? "Action failed.";
+    else {
+      const output = recordOf(report.output) ?? {};
+      const sim = recordOf(output.sim);
+      if (sim && typeof sim.tick === "number" && typeof sim.delta === "number" && Array.isArray(sim.inputs)) {
+        const step = await advanceSimulation(activeComposition, {
+          tick: sim.tick,
+          delta: sim.delta,
+          inputs: sim.inputs as Array<{ id: string; vx: number; vy: number }>,
+        });
+        if (!step.ok) lanternNote = step.reason;
+        else {
+          lanternNote = "Tick " + step.tick + " committed.";
+          let cue: string | undefined;
+          if (slotReady("runtime.observe")) {
+            const observed = await callService(activeComposition, "runtime.observe", { before, after: step.entities, action });
+            const heard = observed.ok ? recordOf(observed.output)?.cue : undefined;
+            if (typeof heard === "string") cue = heard;
+          }
+          if (cue) await soundCue(cue);
+        }
+      } else {
+        if (typeof output.note === "string") lanternNote = output.note;
+        if (typeof output.cue === "string") await soundCue(output.cue);
       }
-      await refreshLantern();
-    } catch (error2) {
-      lanternNote = error2 instanceof Error ? error2.message : String(error2);
-    } finally {
-      moveBusy = false;
-      render();
     }
-  
+    await refreshRuntime();
+  } catch (error2) {
+    lanternNote = error2 instanceof Error ? error2.message : String(error2);
+  } finally {
+    moveBusy = false;
+    render();
+  }
 }
 async function saveLantern() {
-  
-    if (!activeComposition?.runtimeActive || moveBusy) return;
-    const saved = await captureSave(activeComposition);
-    if (!saved.ok) {
-      lanternNote = saved.notices.map((item) => item.message).join(" ") || "Save was refused.";
-    } else {
-      lanternSave = saved.document;
-      try {
-        await apiRequest("/api/project/game-save", { method: "POST", body: JSON.stringify({ document: saved.document }) });
-        saveOnDisk = true;
-        lanternNote = "Save written beside the project profile.";
-      } catch (error2) {
-        saveOnDisk = false;
-        const reason = error2 instanceof Error ? error2.message : String(error2);
-        lanternNote = "Save is held in this page. Disk write failed: " + reason;
-      }
+  if (!activeComposition?.runtimeActive || moveBusy) return;
+  const saved = await captureSave(activeComposition);
+  if (!saved.ok) lanternNote = saved.notices.map((item) => item.message).join(" ") || "Save was refused.";
+  else {
+    lanternSave = saved.document;
+    try {
+      await apiRequest("/api/project/game-save", { method: "POST", body: JSON.stringify({ document: saved.document }) });
+      saveOnDisk = true;
+      lanternNote = "Save written beside the project profile.";
+    } catch (error2) {
+      saveOnDisk = false;
+      lanternNote = "Save is held in this page. Disk write failed: " + (error2 instanceof Error ? error2.message : String(error2));
     }
-    render();
-  
+  }
+  render();
 }
 async function restoreLantern() {
-  
-    if (!activeComposition?.runtimeActive || !lanternSave || moveBusy) return;
-    const applied = await restoreSave(activeComposition, lanternSave);
-    lanternNote = applied.ok ? "Restored " + applied.applied.length + " module slice(s)." : applied.notices.map((item) => item.message).join(" ") || "Restore was refused.";
-    await refreshLantern();
-    render();
-  
+  if (!activeComposition?.runtimeActive || !lanternSave || moveBusy) return;
+  const applied = await restoreSave(activeComposition, lanternSave);
+  lanternNote = applied.ok ? "Restored " + applied.applied.length + " module slice(s)." : applied.notices.map((item) => item.message).join(" ") || "Restore was refused.";
+  await refreshRuntime();
+  render();
 }
-async function releaseStored() {
-  
-    if (!storedSessionId) return;
-    const id = storedSessionId;
-    storedSessionId = void 0;
+async function releaseStored(): Promise<void> {
+  if (releaseFlight) return releaseFlight;
+  const id = storedSessionId;
+  if (!id) return;
+  releaseFlight = (async () => {
     try {
-      await apiRequest("/api/project/session/release", { method: "POST", body: JSON.stringify({ sessionId: id }) });
+      const result = await apiRequest<{ ok?: boolean; released?: boolean; state?: string }>("/api/project/session/release", {
+        method: "POST",
+        body: JSON.stringify({ sessionId: id }),
+      });
+      if (result.state === "absent" || result.released === true) {
+        if (storedSessionId === id) {
+          storedSessionId = undefined;
+          storedTrust = "none";
+          pendingModules = undefined;
+          releaseFailed = false;
+          try { sessionStorage.removeItem(SESSION_KEY); } catch { /* private mode */ }
+        }
+      }
     } catch (error2) {
+      releaseFailed = true;
       compositionNotes.push(error2 instanceof Error ? error2.message : String(error2));
+    } finally {
+      releaseFlight = undefined;
     }
-  
+  })();
+  return releaseFlight;
 }
 async function loadStoredPackages(sessionId: string, modules: SessionModule[]): Promise<ModulePackage[]> {
-  
-      const packages: ModulePackage[] = [];
-    for (const item of modules) {
-      const response = await fetch("/api/project/session/artifact?session=" + encodeURIComponent(sessionId) + "&module=" + encodeURIComponent(item.moduleId), { cache: "no-store" });
-      if (!response.ok) {
-        let message = "Artifact fetch failed.";
-        try {
-          const failure = await response.json() as { error?: string };
-          if (failure.error) message = failure.error;
-        } catch {
-        }
-        throw new Error(message);
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength !== item.byteLength) throw new Error(item.moduleId + " byte length does not match the snapshot.");
-      let implementation: ModulePackage["implementation"];
-      if (item.runtime === "wasm-core") implementation = { wasm: bytes };
-      else if (item.runtime === "javascript-esm") {
-        const specifier = URL.createObjectURL(new Blob([bytes], { type: "text/javascript" }));
-        try {
-          const loaded = await import(specifier) as { implementation?: ModulePackage["implementation"] };
-          if (!loaded.implementation) throw new Error(item.moduleId + " did not export implementation.");
-          implementation = loaded.implementation;
-        } finally {
-          URL.revokeObjectURL(specifier);
-        }
-      } else throw new Error("Unsupported stored runtime " + item.runtime);
-      packages.push({ manifest: item.manifest, implementation: implementation });
+  const packages: ModulePackage[] = [];
+  for (const item of modules) {
+    const response = await fetch("/api/project/session/artifact?session=" + encodeURIComponent(sessionId) + "&module=" + encodeURIComponent(item.moduleId), { cache: "no-store" });
+    if (!response.ok) {
+      let message = "Artifact fetch failed.";
+      try {
+        const failure = await response.json() as { error?: string };
+        if (failure.error) message = failure.error;
+      } catch { /* body was not JSON */ }
+      throw new Error(message);
     }
-    return packages;
-  
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength !== item.byteLength) throw new Error(item.moduleId + " byte length does not match the snapshot.");
+    let implementation: ModulePackage["implementation"];
+    if (item.runtime === "wasm-core") implementation = { wasm: bytes };
+    else if (item.runtime === "javascript-esm") {
+      const specifier = URL.createObjectURL(new Blob([bytes], { type: "text/javascript" }));
+      try {
+        const loaded = await import(specifier) as { implementation?: ModulePackage["implementation"] };
+        if (!loaded.implementation) throw new Error(item.moduleId + " did not export implementation.");
+        implementation = loaded.implementation;
+      } finally {
+        URL.revokeObjectURL(specifier);
+      }
+    } else throw new Error("Unsupported stored runtime " + item.runtime);
+    packages.push({ manifest: item.manifest, implementation });
+  }
+  return packages;
 }
-function kindOf(ids: readonly string[]): PlayMode {
-  if (ids.includes("org.cgp.drill-move")) return "drill";
-  if (ids.includes("org.cgp.play-court")) return "lantern";
-  return "none";
+async function finishStored(packages: ModulePackage[], started: number, totalBytes: number, byteLimit: number): Promise<void> {
+  playSource = "stored";
+  activeComposition = await compose(packages, {
+    backend: browserBackend(),
+    policy: CROSS_POLICY,
+    profileName: projectInfo?.profile?.name ?? "Stored project",
+  });
+  compositionNotes.push("Stored snapshot " + totalBytes + " bytes of " + byteLimit + ". Compose " + (performance.now() - started).toFixed(1) + " ms.");
+  if (!activeComposition.runtimeActive) compositionNotes.push(...activeComposition.diagnostics.map((item) => item.message));
+  await bootRuntime();
 }
 function browserBackend() {
   return createCrossBackend(createBrowserWasmBackend({
-    maxHookMs: 1e3,
+    maxHookMs: 1000,
     maxMemoryBytes: 65536,
-    maxBinaryBytes: 65536
+    maxBinaryBytes: 65536,
   }));
 }
 async function launchStored() {
-  
-    if (busy) return;
-    busy = true;
-    compositionNotes = [];
-    activeView = "play";
-    render();
-    try {
-      if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
-      activeComposition = void 0;
-      await releaseStored();
-      const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; modules: SessionModule[] }>(
-        "/api/project/session",
-        { method: "POST", body: JSON.stringify({}) }
-      );
-      storedSessionId = opened.sessionId;
-      sessionBytes = opened.totalBytes;
-      const started = performance.now();
-      const packages = await loadStoredPackages(opened.sessionId, opened.modules);
-      const ids = opened.modules.map((item) => item.moduleId);
-      playSource = "stored";
-      playMode = kindOf(ids);
-      toneSlot = playMode === "drill" ? "present.tone" : "play.tone";
-      activeComposition = await compose(packages, {
-        backend: browserBackend(),
-        policy: CROSS_POLICY,
-        profileName: projectInfo?.profile?.name ?? "Stored project"
-      });
-      compositionNotes.push("Stored snapshot " + opened.totalBytes + " bytes of " + opened.byteLimit + ". Compose " + (performance.now() - started).toFixed(1) + " ms.");
-      if (!activeComposition.runtimeActive) {
-        playMode = "none";
-        lanternEntities = void 0;
-        lanternPhase = "Refused";
-        lanternTick = 0;
-        lanternNote = activeComposition.diagnostics.map((item) => item.message).join(" ") || "Stored composition did not start.";
-        compositionNotes.push(...activeComposition.diagnostics.map((item) => item.message));
-      } else if (playMode === "lantern") {
-        const seeded = await seedLantern(activeComposition);
-        lanternNote = seeded.ok ? "Stored court seeded from locked packages." : seeded.reason;
-        lanternAudio = "No tone has been requested.";
-        await refreshLantern();
-      } else if (playMode === "drill") {
-        const seeded = await seedDrill(activeComposition);
-        lanternNote = seeded.ok ? "Stored drill seeded from locked packages." : seeded.reason;
-        lanternAudio = "No tone has been requested.";
-        await refreshLantern();
-      } else {
-        lanternEntities = void 0;
-        lanternPhase = "Composed";
-        lanternTick = 0;
-        lanternNote = "Stored composition is active. It is not Lantern Court or Gate Drill, so the board stays empty.";
-      }
-    } catch (error2) {
-      playMode = "none";
+  if (busy) return;
+  busy = true;
+  compositionNotes = [];
+  activeView = "play";
+  lanternPhase = "Opening";
+  lanternNote = "Opening a stored session.";
+  runtimeTitle = "Stored composition";
+  render();
+  try {
+    if (releaseFailed) {
       lanternPhase = "Refused";
-      lanternNote = error2 instanceof Error ? error2.message : String(error2);
-      compositionNotes.push(lanternNote);
-      await releaseStored();
-    } finally {
-      busy = false;
-      render();
+      lanternNote = "The previous release failed. Retry Stop before opening another session. The session id was kept.";
+      return;
     }
-  
+    if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
+    activeComposition = undefined;
+    pauseClock();
+    await releaseStored();
+    if (releaseFailed) {
+      lanternPhase = "Refused";
+      lanternNote = "Release failed. The session id was kept. Retry Stop.";
+      return;
+    }
+    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; modules: SessionModule[]; resources?: Array<{ moduleId: string; path: string }> }>(
+      "/api/project/session",
+      { method: "POST", body: JSON.stringify({}) },
+    );
+    storedSessionId = opened.sessionId;
+    storedTrust = "pending";
+    pendingModules = opened.modules;
+    sessionResources = opened.resources ?? [];
+    sessionBytes = opened.totalBytes;
+    try { sessionStorage.setItem(SESSION_KEY, opened.sessionId); } catch { /* private mode */ }
+    lanternPhase = "Authorize";
+    lanternNote = "Trusted development execution. This is not a sandbox. Authorize before any stored module bytes are fetched or imported.";
+  } catch (error2) {
+    lanternPhase = "Refused";
+    lanternNote = error2 instanceof Error ? error2.message : String(error2);
+    compositionNotes.push(lanternNote);
+    await releaseStored();
+  } finally {
+    busy = false;
+    render();
+  }
+}
+async function authorizeStored(): Promise<void> {
+  if (busy || !storedSessionId || storedTrust !== "pending" || !pendingModules) return;
+  busy = true;
+  lanternPhase = "Opening";
+  lanternNote = "Trusted development execution authorized. Loading stored bytes.";
+  render();
+  const started = performance.now();
+  const total = sessionBytes;
+  try {
+    await apiRequest("/api/project/session/authorize", {
+      method: "POST",
+      body: JSON.stringify({ sessionId: storedSessionId, trust: "trusted-development" }),
+    });
+    storedTrust = "authorized";
+    const packages = await loadStoredPackages(storedSessionId, pendingModules);
+    await finishStored(packages, started, total, 32 * 1024 * 1024);
+  } catch (error2) {
+    lanternPhase = "Refused";
+    lanternNote = error2 instanceof Error ? error2.message : String(error2);
+    compositionNotes.push(lanternNote);
+    await releaseStored();
+  } finally {
+    busy = false;
+    render();
+  }
+}
+async function loadListedAsset(moduleId: string, path: string): Promise<void> {
+  if (!storedSessionId || storedTrust !== "authorized") {
+    lanternNote = "Assets stay unread until trusted-development authorization.";
+    render();
+    return;
+  }
+  const response = await fetch("/api/project/session/resource?session=" + encodeURIComponent(storedSessionId) + "&module=" + encodeURIComponent(moduleId) + "&path=" + encodeURIComponent(path), { cache: "no-store" });
+  if (!response.ok) {
+    lanternNote = "Resource " + path + " was refused (" + response.status + ").";
+    render();
+    return;
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  lanternNote = path + " · " + bytes.byteLength + " bytes";
+  render();
 }
 function draftFromInputs() {
   if (!profileDraft || !app) return profileDraft;
@@ -779,76 +937,56 @@ async function refreshGameSave() {
   
 }
 async function stopPlay() {
-  
-    if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
-    await releaseStored();
-    lanternEntities = void 0;
-    lanternPhase = "Stopped";
-    playMode = "none";
-    lanternNote = "Composition stopped. A stored session lease is released with this stop.";
-    render();
-  
+  pauseClock();
+  if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
+  await releaseStored();
+  runtimeFrame = undefined;
+  runtimeTerminal = true;
+  lastEntities = undefined;
+  lanternPhase = releaseFailed ? "Refused" : "Stopped";
+  lanternNote = releaseFailed
+    ? "Release failed. The session id was kept. Stop retries the same id."
+    : "Composition stopped. A stored session lease is released with this stop.";
+  render();
 }
 async function runComposition(stay = false) {
-  
-    if (busy) return;
-    busy = true;
-    compositionNotes = [];
-    render();
-    try {
-      if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
-      activeComposition = void 0;
-      await releaseStored();
-      playSource = "bundled";
-      const profile = selectedProfile();
-      const checked = validateProfile(profile.profile);
-      if (!checked.ok) {
-        compositionNotes = checked.errors.map((item) => item.message);
-        if (!stay) activeView = "composition";
-        return;
-      }
-      const resolution = resolveProfile(profile.profile, CATALOG.map(toPackage));
-      if (!resolution.ok) {
-        compositionNotes = resolution.errors.map((item) => item.message);
-        if (!stay) activeView = "composition";
-        return;
-      }
-      activeComposition = await compose(resolution.packages, {
-        backend: browserBackend(),
-        policy: CROSS_POLICY,
-        profileName: profile.profile.name
-      });
-      if (!activeComposition.runtimeActive) compositionNotes = activeComposition.diagnostics.map((item) => item.message);
-      if (activeComposition.runtimeActive && lanternCanPlay(profile.id)) {
-        playMode = "lantern";
-        toneSlot = "play.tone";
-        const seeded = await seedLantern(activeComposition);
-        lanternNote = seeded.ok ? "Court seeded. North, south, east, west, and wait each request one simulation step." : seeded.reason;
-        lanternAudio = "No tone has been requested.";
-        await refreshLantern();
-      } else if (activeComposition.runtimeActive && drillCanPlay(profile.id)) {
-        playMode = "drill";
-        toneSlot = "present.tone";
-        const seeded = await seedDrill(activeComposition);
-        lanternNote = seeded.ok ? "Drill seeded. Reach the gate. The pit is a loss. North is a wall." : seeded.reason;
-        lanternAudio = "No tone has been requested.";
-        await refreshLantern();
-      } else if (profile.id === "lantern-clash") {
-        playMode = "none";
-        lanternEntities = void 0;
-        lanternPhase = "Refused";
-        lanternTick = 0;
-        lanternNote = "The host refused this composition. Both warden modules claim play.motion.";
-      } else {
-        playMode = "none";
-      }
-    } catch (error2) {
-      compositionNotes = [error2 instanceof Error ? error2.message : String(error2)];
-    } finally {
-      busy = false;
-      render();
+  if (busy) return;
+  busy = true;
+  compositionNotes = [];
+  pauseClock();
+  render();
+  try {
+    if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
+    activeComposition = undefined;
+    await releaseStored();
+    playSource = "bundled";
+    storedTrust = "none";
+    const profile = selectedProfile();
+    const checked = validateProfile(profile.profile);
+    if (!checked.ok) {
+      compositionNotes = checked.errors.map((item) => item.message);
+      if (!stay) activeView = "composition";
+      return;
     }
-  
+    const resolution = resolveProfile(profile.profile, CATALOG.map(toPackage));
+    if (!resolution.ok) {
+      compositionNotes = resolution.errors.map((item) => item.message);
+      if (!stay) activeView = "composition";
+      return;
+    }
+    activeComposition = await compose(resolution.packages, {
+      backend: browserBackend(),
+      policy: CROSS_POLICY,
+      profileName: profile.profile.name,
+    });
+    if (!activeComposition.runtimeActive) compositionNotes = activeComposition.diagnostics.map((item) => item.message);
+    await bootRuntime();
+  } catch (error2) {
+    compositionNotes = [error2 instanceof Error ? error2.message : String(error2)];
+  } finally {
+    busy = false;
+    render();
+  }
 }
 app.addEventListener("click", async (event) => {
   const target = event.target;
@@ -886,7 +1024,27 @@ app.addEventListener("click", async (event) => {
     else await runComposition(true);
   }
   if (actionButton.dataset.action === "launch-stored") await launchStored();
-  if (actionButton.dataset.action === "lantern-move" && actionButton.dataset.dir) await moveLantern(actionButton.dataset.dir);
+  if (actionButton.dataset.action === "authorize-stored") await authorizeStored();
+  if (actionButton.dataset.action === "runtime-act" && actionButton.dataset.act) await actRuntime(actionButton.dataset.act);
+  if (actionButton.dataset.action === "capture-key") {
+    captureKey = true;
+    render();
+  }
+  if (actionButton.dataset.action === "clock-pause") {
+    pauseClock();
+    render();
+  }
+  if (actionButton.dataset.action === "clock-resume") {
+    if (clockMode.mode === "fixed" && clockTimer === undefined) {
+      const ms = clockIntervalMs(clockMode);
+      if (ms) clockTimer = window.setInterval(() => void actRuntime("step"), ms);
+    }
+    render();
+  }
+  if (actionButton.dataset.action === "clock-step") await actRuntime("step");
+  if (actionButton.dataset.action === "load-asset" && actionButton.dataset.module && actionButton.dataset.path) {
+    await loadListedAsset(actionButton.dataset.module, actionButton.dataset.path);
+  }
   if (actionButton.dataset.action === "lantern-save") await saveLantern();
   if (actionButton.dataset.action === "lantern-restore") await restoreLantern();
   if (actionButton.dataset.action === "refresh-store") await refreshStoreData();
@@ -913,11 +1071,23 @@ app.addEventListener("click", async (event) => {
 });
 app.addEventListener("keydown", (event) => {
   if (activeView !== "play") return;
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
-  const direction = { ArrowUp: "north", ArrowDown: "south", ArrowLeft: "west", ArrowRight: "east", w: "north", a: "west", s: "south", d: "east" }[event.key];
-  if (!direction) return;
+  if (!captureKey && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) return;
+  if (captureKey) {
+    const selected = app?.querySelector<HTMLSelectElement>('[data-control="remap-action"]');
+    const action = selected?.value;
+    if (action) {
+      keyOverrides[event.key] = action;
+      lanternNote = event.key + " now runs " + action + ".";
+    }
+    captureKey = false;
+    event.preventDefault();
+    render();
+    return;
+  }
+  const action = keyOverrides[event.key] ?? runtimeKeys[event.key];
+  if (!action) return;
   event.preventDefault();
-  void moveLantern(direction);
+  void actRuntime(action);
 });
 app.addEventListener("change", (event) => {
   const target = event.target;
@@ -955,6 +1125,13 @@ window.addEventListener("pagehide", () => {
   const body = JSON.stringify({ sessionId: storedSessionId });
   navigator.sendBeacon("/api/project/session/release", new Blob([body], { type: "application/json" }));
 });
+try {
+  const resumed = sessionStorage.getItem(SESSION_KEY);
+  if (resumed) {
+    storedSessionId = resumed;
+    void releaseStored();
+  }
+} catch { /* session storage is unavailable */ }
 void runComposition();
 void refreshStoreData();
 void refreshProjectData();

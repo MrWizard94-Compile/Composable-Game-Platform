@@ -4,8 +4,14 @@
   "description": "Returns a frequency and a duration for one drill cue. It does not play audio.",
   "version": "1.0.0",
   "moduleApi": ">=1.0.0 <2.0.0",
-  "requires": [{ "capability": "drill.core", "version": "^1.0.0" }],
-  "connectsTo": [{ "slot": "present.tone", "contract": "present.tone/1" }],
+  "requires": [
+    { "capability": "drill.core", "version": "^1.0.0" },
+    { "capability": "runtime.shell", "version": "^1.0.0" }
+  ],
+  "connectsTo": [
+    { "slot": "present.tone", "contract": "present.tone/1" },
+    { "slot": "runtime.tone", "contract": "runtime.tone/1" }
+  ],
   "author": "Composable Game Platform",
   "license": "MIT"
 }
