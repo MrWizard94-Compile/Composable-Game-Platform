@@ -4,10 +4,10 @@
  * A successful launch of this process is not a Windows installation acceptance.
  */
 
-import { app, BrowserWindow, Menu, dialog, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, dialog, screen, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { defaultSettings, runShutdown, settingsError, type DesktopSettings } from "./lifecycle.ts";
@@ -23,6 +23,31 @@ if (process.env.CGP_DESKTOP_DISABLE_GPU === "1") app.commandLine.appendSwitch("d
 
 const smoke = process.env.CGP_DESKTOP_SMOKE === "1";
 const e2e = process.env.CGP_DESKTOP_E2E === "1";
+
+function desktopLog(message: string): void {
+  const dir = process.env.CGP_DESKTOP_USER_DATA;
+  if (!dir) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "startup.log"), message.replace(/\r?\n/g, "\n") + "\n");
+  } catch {
+    /* a missing log must not hide the original failure */
+  }
+}
+
+function writeSmoke(value: unknown): void {
+  const dir = process.env.CGP_DESKTOP_USER_DATA;
+  if (!dir) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "smoke.json"), JSON.stringify(value) + "\n");
+  } catch (error) {
+    desktopLog("smoke.json was not written: " + (error instanceof Error ? error.message : String(error)));
+  }
+}
+
+desktopLog("execPath " + process.execPath);
+desktopLog("smoke " + String(smoke) + " sandboxSwitch " + String(process.env.CGP_DESKTOP_NO_SANDBOX === "1"));
 
 if (process.env.CGP_DESKTOP_USER_DATA) app.setPath("userData", process.env.CGP_DESKTOP_USER_DATA);
 app.setName("CGP");
@@ -98,26 +123,43 @@ function startStudio(root: string, paths?: ProjectPaths): Promise<Studio> {
     "--staging", stagingDirectory(),
   ];
   if (paths) args.push("--profile", paths.profilePath, "--lock", paths.lockPath);
+  desktopLog("studio cwd " + root);
+  desktopLog("studio script " + args[1]);
   const child = spawn(process.execPath, args, {
     cwd: root,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CGP_DESKTOP_TOKEN: token },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+  let serverError = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString("utf8");
+    serverError = (serverError + text).slice(-4000);
+    desktopLog(text.trimEnd());
+    process.stderr.write(chunk);
+  });
   const port = new Promise<number>((resolvePort, reject) => {
     let text = "";
-    const timer = setTimeout(() => reject(new Error("Studio server did not open a port.")), 20000);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Studio server did not open a port. " + serverError));
+    }, 20000);
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       text += chunk;
+      desktopLog(chunk.trimEnd());
       const match = text.match(/http:\/\/127\.0\.0\.1:(\d+)/);
-      if (!match) return;
+      if (!match || settled) return;
+      settled = true;
       clearTimeout(timer);
       resolvePort(Number(match[1]));
     });
     child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      reject(new Error("Studio server exited before it was ready (" + String(code) + ")."));
+      reject(new Error("Studio server exited before it was ready (" + String(code) + "). " + serverError));
     });
   });
   return port.then((opened) => ({
@@ -158,8 +200,10 @@ function startStudio(root: string, paths?: ProjectPaths): Promise<Studio> {
 
 void app.whenReady().then(async () => {
   const located = app.getAppPath();
+  desktopLog("appPath " + located);
   const root = [located, join(located, ".."), join(located, "../.."), process.cwd()].find((candidate) => existsSync(join(candidate, "scripts/serve-console.ts")));
   if (!root) throw new Error("CGP desktop could not find scripts/serve-console.ts from " + located + ".");
+  desktopLog("studioRoot " + root);
   const iconPath = join(root, "assets/brand/icon.png");
   mkdirSync(storeDirectory(), { recursive: true });
   mkdirSync(stagingDirectory(), { recursive: true });
@@ -478,37 +522,93 @@ void app.whenReady().then(async () => {
         await new Promise((resolveWait) => setTimeout(resolveWait, 100));
       }
       if (!ready) throw new Error("Studio did not publish a shutdown hook.");
-      const before = window.getContentSize();
-      window.minimize();
-      const minimized = window.isMinimized();
-      if (minimized) window.restore();
-      window.maximize();
-      const maximized = window.isMaximized();
-      if (maximized) window.unmaximize();
-      window.setContentSize(1100, 720);
-      const resized = window.getContentSize();
-      writeFileSync(join(userData(), "smoke.json"), JSON.stringify({
-        ok: true,
-        title: window.getTitle(),
-        minimized,
-        maximized,
-        restored: !window.isMinimized(),
-        width: resized[0],
-        height: resized[1],
-        startedWidth: before[0],
-        startedHeight: before[1],
-      }) + "\n");
+      const frame = await new Promise<{ minimized: boolean; maximized: boolean; restored: boolean; width: number; height: number; targetWidth: number; targetHeight: number }>((resolveFrame, rejectFrame) => {
+        const work = screen.getDisplayMatching(window.getBounds()).workArea;
+        window.setPosition(work.x, work.y);
+        const content = window.getContentSize();
+        const bounds = window.getBounds();
+        const frameWidth = Math.max(0, bounds.width - content[0]);
+        const frameHeight = Math.max(0, bounds.height - content[1]);
+        const fitted = screen.getDisplayMatching(window.getBounds()).workArea;
+        const targetWidth = Math.max(1, Math.min(1100, Math.floor(fitted.width - frameWidth)));
+        const targetHeight = Math.max(1, Math.min(720, Math.floor(fitted.height - frameHeight)));
+        const round = (size: number[]) => [Math.round(size[0] ?? 0), Math.round(size[1] ?? 0)];
+        const fail = (message: string): never => {
+          throw new Error(message + " work=" + fitted.width + "x" + fitted.height + " frame=" + frameWidth + "x" + frameHeight);
+        };
+        const wait = (event: "minimize" | "restore" | "maximize" | "unmaximize") => new Promise<void>((resolveEvent, rejectEvent) => {
+          const timer = setTimeout(() => rejectEvent(new Error(event + " event did not arrive")), 5000);
+          const done = () => {
+            clearTimeout(timer);
+            resolveEvent();
+          };
+          if (event === "minimize") window.once("minimize", done);
+          else if (event === "restore") window.once("restore", done);
+          else if (event === "maximize") window.once("maximize", done);
+          else window.once("unmaximize", done);
+        });
+        void (async () => {
+          window.setPosition(work.x, work.y);
+          const minimizeEvent = wait("minimize");
+          window.minimize();
+          await minimizeEvent;
+          const minimized = window.isMinimized();
+          if (!minimized) fail("minimize event fired but the window did not stay minimized");
+          const restoreEvent = wait("restore");
+          window.restore();
+          await restoreEvent;
+          const maximizeEvent = wait("maximize");
+          window.maximize();
+          await maximizeEvent;
+          const maximized = window.isMaximized();
+          if (!maximized) fail("maximize event fired but the window did not stay maximized");
+          const unmaximizeEvent = wait("unmaximize");
+          window.unmaximize();
+          await unmaximizeEvent;
+          const resized = await new Promise<number[]>((resolveSize) => {
+            const timer = setTimeout(() => resolveSize(round(window.getContentSize())), 1500);
+            const check = () => {
+              const size = round(window.getContentSize());
+              if (size[0] === targetWidth && size[1] === targetHeight) {
+                clearTimeout(timer);
+                window.removeListener("resize", check);
+                resolveSize(size);
+              }
+            };
+            window.on("resize", check);
+            window.setContentSize(targetWidth, targetHeight);
+            check();
+          });
+          if (resized[0] !== targetWidth || resized[1] !== targetHeight) {
+            fail("content size " + resized.join("x") + " != " + targetWidth + "x" + targetHeight);
+          }
+          resolveFrame({
+            minimized,
+            maximized,
+            restored: !window.isMinimized() && !window.isMaximized(),
+            width: resized[0] ?? 0,
+            height: resized[1] ?? 0,
+            targetWidth,
+            targetHeight,
+          });
+        })().catch(rejectFrame);
+      });
+      if (!frame.restored) throw new Error("The window was not restored after minimize and maximize.");
+      writeSmoke({ ok: true, title: window.getTitle(), ...frame });
+      desktopLog("smoke ok");
       window.close();
     } catch (error) {
-      writeFileSync(join(userData(), "smoke.json"), JSON.stringify({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }) + "\n");
+      const message = error instanceof Error ? error.message : String(error);
+      desktopLog(message);
+      writeSmoke({ ok: false, error: message });
       app.exit(1);
     }
   }
 }).catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  const message = error instanceof Error ? error.stack ?? error.message : String(error);
+  desktopLog(message);
+  writeSmoke({ ok: false, error: message });
+  console.error(message);
   app.exit(1);
 });
 

@@ -112,10 +112,17 @@ jobs:
         run: npm ci --no-fund --no-audit
       - name: Install Linux window libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-0t64 libxss1 libxtst6 libnotify4 xvfb openbox || sudo apt-get install -y libgtk-3-0 libxss1 libxtst6 libnotify4 xvfb openbox
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-0t64 libxss1 libxtst6 libnotify4 xvfb openbox x11-utils || sudo apt-get install -y libgtk-3-0 libxss1 libxtst6 libnotify4 xvfb openbox x11-utils
       - name: Open the CGP desktop window
         shell: bash
         run: npm run desktop:check
+      - name: Upload the desktop screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-window-${{ runner.os }}
+          path: dist/desktop-evidence/
+          if-no-files-found: ignore
 
   desktop-pack:
     name: windows portable pack
@@ -127,25 +134,22 @@ jobs:
           node-version: 22
       - name: Install development dependencies
         run: npm ci --no-fund --no-audit
-      - name: Pack a portable Windows executable
+      - name: Pack Windows portable and installer builds
         shell: bash
-        run: node --experimental-strip-types scripts/pack-desktop.ts -- --win portable
+        run: node --experimental-strip-types scripts/pack-desktop.ts
       - name: Smoke-launch the portable executable
         shell: bash
-        run: |
-          set -euo pipefail
-          data="${RUNNER_TEMP}/cgp-smoke"
-          mkdir -p "$data"
-          export CGP_DESKTOP_SMOKE=1
-          export CGP_DESKTOP_USER_DATA="$data"
-          export CGP_DESKTOP_NO_SANDBOX=1
-          ./dist/desktop-pack/CGP-portable.exe
-          test -f "$data/smoke.json"
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const row = JSON.parse(readFileSync(process.argv[1], 'utf8')); if (!row.ok) { console.error(row); process.exit(1); } console.log(JSON.stringify(row));" "$data/smoke.json"
-      - name: Upload the portable executable
+        run: node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe
+      - name: Upload the Windows builds
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: CGP-portable
-          path: dist/desktop-pack/CGP-portable.exe
-          if-no-files-found: error
+          name: CGP-windows
+          path: |
+            dist/desktop-pack/CGP-portable.exe
+            dist/desktop-pack/CGP-setup.exe
+            dist/desktop-pack/SHA256SUMS
+            dist/desktop-pack/build-provenance.json
+            dist/desktop-pack/NOTICES.txt
+          if-no-files-found: ignore
 

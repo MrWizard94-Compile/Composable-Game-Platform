@@ -1,7 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import esbuild from "esbuild";
 import { isModuleId } from "../src/foundations/manifest.ts";
 import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
 
@@ -32,7 +31,8 @@ export async function writeGameExport(outDir: string, spec: { name: string; modu
   writeFileSync(resolve(resolved, "cgp-export.json"), JSON.stringify(identity, null, 2) + "\n");
   writeFileSync(resolve(resolved, "scene.json"), JSON.stringify(spec.scene, null, 2) + "\n");
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  await esbuild.build({
+  const { build } = await import("esbuild");
+  await build({
     absWorkingDir: root,
     entryPoints: ["src/modules/export-player-main.ts"],
     bundle: true,

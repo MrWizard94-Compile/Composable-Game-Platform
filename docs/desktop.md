@@ -27,29 +27,33 @@ npm ci
 npm run desktop
 ```
 
-`npm run desktop:check` builds the studio and the shell, opens the window, resizes it, switches between two empty project folders, and checks the shutdown order. On Linux without a display it uses `xvfb-run`. If `openbox` is on `PATH`, the check also requires minimize, maximize, and restore to report true. Without a window manager, those three flags are printed and are not treated as a pass for minimize or maximize.
+`npm run desktop:check` builds the studio and the shell, opens the window, fits the content size to the display work area, switches between two empty project folders, and checks the shutdown order. When the work area can hold 1100×720, the check requires that exact content size. A smaller display must land on the fitted size; the log records the work area and frame inset. The check does not accept an arbitrary size.
 
-The check in this checkout opened the window and resized it. Minimize and maximize stayed false because Xvfb had no window manager. That is not a pass for those two controls, and it is not a Windows installation.
+On Linux without a display it uses `xvfb-run`. If `openbox` is on `PATH`, the check waits until that window manager claims the display and then requires the minimize, restore, maximize, and unmaximize events. A missing `xprop` next to `openbox` is a failure, not a skip. Without a window manager, those flags are printed and are not a pass for minimize or maximize.
+
+Screenshots are written to `dist/desktop-evidence/studio-<platform>.png`. The Foundations workflow uploads that directory. The check deletes only its temporary user-data directory.
+
+The check in this checkout can open the window under Xvfb. Minimize and maximize are not a pass here unless a window manager is actually running. Foundations run `47548734721` failed the desktop job on Linux, Windows, and macOS, and the portable smoke exited 1. Those results stay failures until a later run is green on each job. This is not a Windows installation.
 
 ## Windows package
 
-Packaging does not sign the executable. There is no purchase and no certificate.
+Packaging does not sign the executable. There is no purchase and no certificate. Resource editing writes the icon and version into the unpacked executable. That is not code signing. `build-provenance.json` labels the binaries unsigned.
 
 ```sh
-node --experimental-strip-types scripts/pack-desktop.ts -- --win portable
+npm run desktop:pack
 ```
 
-On a Windows machine this writes `dist/desktop-pack/CGP-portable.exe`. That file is a portable Electron build. It is not an observed installation.
+On a Windows machine this writes `dist/desktop-pack/CGP-portable.exe`, `dist/desktop-pack/CGP-setup.exe`, `SHA256SUMS`, `NOTICES.txt`, and `build-provenance.json`. The pack step refuses to finish if the unpacked application is missing the shell, the studio server, the icon, or the esbuild binary for that machine. It also refuses if `CGP.exe` does not contain the CGP version strings and icon image bytes.
 
-An NSIS installer, when the pack command is given `--win nsis`, writes `dist/desktop-pack/CGP-setup.exe`.
+`node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe` launches that portable executable. It does not set `CGP_DESKTOP_NO_SANDBOX`. The smoke record is `ok: true` only when minimize, maximize, restore, the fitted content size, and shutdown all succeed. A missing record, `ok: false`, or a non-zero exit is a failure. The script prints `startup.log` and `smoke.json` either way. A file named `CGP-portable.exe` is not evidence that this happened.
 
-Install from that setup executable with the wizard. It is per-user unless the person running it elevates, and the installer asks for a directory. Remove it from Windows Settings, Apps, or by running the uninstaller the setup program registers. Uninstall does not delete the user-data directory, so `settings.json` and the content store remain until that folder is deleted.
+Install `CGP-setup.exe` with the wizard. It is per-user unless the person running it elevates, and the installer asks for a directory. Remove it from Windows Settings, Apps, or by running the uninstaller the setup program registers. Uninstall does not delete the user-data directory, so `settings.json` and the content store remain until that folder is deleted.
 
 A portable build has no installer. Remove it by deleting the executable and the user-data folder.
 
-The end user of a packaged build does not install Node or run npm. This checkout command still needs Node because it *builds* the package.
+The end user of a packaged build does not install Node or run npm. This checkout command still needs Node because it *builds* the package. Dependency and license notices for Electron, electron-builder, and esbuild are written to `NOTICES.txt`.
 
-A generated executable that nobody launched is not installation acceptance. A passing `desktop:check` is a window observation of the development shell. The Windows portable smoke launches `CGP-portable.exe` with `CGP_DESKTOP_SMOKE=1` and expects `smoke.json` with `"ok": true`. That smoke is not a human install or uninstall.
+A generated executable that nobody launched is not installation acceptance. A passing `desktop:check` is a window observation of the development shell. Physical install and removal on a Human Director machine is a separate acceptance.
 
 ## Not claimed
 

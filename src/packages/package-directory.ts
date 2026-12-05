@@ -1,7 +1,6 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
-import { build } from "esbuild";
 import { inspectWasm } from "../foundations/wasm-backend.ts";
 import { validateManifest, type ModuleManifest } from "../foundations/manifest.ts";
 import {
@@ -213,6 +212,7 @@ function validateWasm(bytes: Uint8Array, permissions: readonly string[]): { erro
 
 async function validateJavaScriptEntry(path: string): Promise<string[]> {
   try {
+    const { build } = await import("esbuild");
     const result = await build({
       entryPoints: [path],
       absWorkingDir: resolve(path, ".."),

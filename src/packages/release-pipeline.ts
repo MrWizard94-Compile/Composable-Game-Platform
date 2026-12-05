@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { builtinModules, isBuiltin } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { build } from "esbuild";
 import { validateManifest } from "../foundations/manifest.ts";
 import {
   PACKAGE_RESOURCE_LIMITS,
@@ -216,6 +215,7 @@ function freezeSnapshot(directory: string): void {
 }
 
 async function buildJavaScriptArtifact(source: string, output: string): Promise<void> {
+  const { build } = await import("esbuild");
   await build({
     entryPoints: [source],
     outfile: output,

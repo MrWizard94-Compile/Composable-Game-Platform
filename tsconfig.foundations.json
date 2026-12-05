@@ -47,6 +47,8 @@
     "scripts/check-desktop.ts",
     "scripts/build-desktop.ts",
     "scripts/pack-desktop.ts",
+    "scripts/smoke-desktop.ts",
+    "scripts/write-export.ts",
     "scripts/write-app-icon.ts",
     "scripts/console-api.ts",
     "scripts/create-project-lock.ts",

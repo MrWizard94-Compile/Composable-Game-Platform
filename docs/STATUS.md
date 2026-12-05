@@ -45,7 +45,7 @@ Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 ## Not implemented
 
 - A production renderer, animation clips, materials, or 3D. The console paints a frame contract, including one image operation. It is not a production renderer.
-- A signed Windows installer, or an installation and removal observed on a physical machine. The shell can build an unsigned portable executable. That file is not installation acceptance until a machine launches it. See [Desktop shell](desktop.md).
+- A signed Windows installer, or an installation and removal observed on a physical machine. Foundations run `47548734721` built an unsigned portable executable and its smoke exited 1. That file is not launch evidence and not installation acceptance. See [Desktop shell](desktop.md).
 - Physics beyond one explicit 2D step (`dt` must be 1, no rotation, no continuous collision). Gravity in `stepWorld` is pixels per step. The older integer blocked-cell rules remain for Lantern Court.
 - A prepare, commit, and abort protocol for arbitrary module scratch. A system is required to stay pure during a proposal. Completion is the supported place to record a step.
 - A scheduler that advances time by itself. Fixed clocks can be resumed by the operator. The shipped games are manual. A step still happens only when a caller asks. Foundations do not tick.
