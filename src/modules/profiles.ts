@@ -11,6 +11,7 @@ import lanternSilent from "../../profiles/lantern-silent.json" with { type: "jso
 import lanternStill from "../../profiles/lantern-still.json" with { type: "json" };
 import moor from "../../profiles/moor.json" with { type: "json" };
 import scene from "../../profiles/scene.json" with { type: "json" };
+import relay from "../../profiles/relay.json" with { type: "json" };
 import nestedProof from "../../profiles/nested-proof.json" with { type: "json" };
 import policyConflict from "../../profiles/policy-conflict.json" with { type: "json" };
 import secondPack from "../../profiles/second-pack.json" with { type: "json" };
@@ -32,6 +33,7 @@ export const PROFILES: { id: string; profile: CompositionProfile }[] = [
   { id: "drill", profile: drill },
   { id: "moor", profile: moor },
   { id: "scene", profile: scene },
+  { id: "relay", profile: relay },
   { id: "lantern-still", profile: lanternStill },
   { id: "lantern-silent", profile: lanternSilent },
   { id: "lantern-clash", profile: lanternClash },

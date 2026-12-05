@@ -11,7 +11,8 @@ import { clockIntervalMs, takeFixedSteps, type RuntimeClock } from "../../src/mo
 import { frameError, type Frame } from "../../src/modules/frame.ts";
 import { paintFrame } from "./frame-view.ts";
 import { renderWorld } from "./world-view.ts";
-import { editScene, historyOf, sceneError, scenePreview, type SceneDocument, type SceneHistory } from "../../src/modules/scene.ts";
+import { editScene, entityAt, historyOf, sceneError, scenePreview, type SceneDocument, type SceneHistory } from "../../src/modules/scene.ts";
+import { providerChoices, type ManifestLike } from "../../src/modules/provider-select.ts";
 import { afterLaunchFailure, stopAvailable } from "../../src/modules/launch-guard.ts";
 import { audibleGain, emptyMix, releaseVoice, setPaused, startVoice, type MixBus } from "../../src/modules/audio-mix.ts";
 import { actionFromGamepad, type GamepadBinding } from "../../src/modules/input-map.ts";
@@ -225,6 +226,44 @@ function obj(value: unknown): Record<string, unknown> {
 function selectedProfile() {
   return PROFILES.find((item) => item.id === selectedProfileId) ?? PROFILES[0];
 }
+function catalogManifests(): ManifestLike[] {
+  return CATALOG.map((entry) => {
+    const row = manifest(entry);
+    const raw = Array.isArray(row.provides) ? row.provides : [];
+    const provides = raw.flatMap((item) => {
+      const record = obj(item);
+      return typeof record.capability === "string" && typeof record.version === "string"
+        ? [{ capability: record.capability, version: record.version }]
+        : [];
+    });
+    return { moduleId: moduleIdOf(entry.manifest), name: moduleName(entry), version: moduleVersion(entry), provides };
+  });
+}
+let sceneProviderId = "";
+function sceneProviderOptions() {
+  return providerChoices(PROFILES, catalogManifests(), "cgp.scene", "^1.0.0");
+}
+function resolvedSceneProvider(): string {
+  const options = sceneProviderOptions();
+  if (sceneProviderId && options.some((item) => item.profileId === sceneProviderId)) return sceneProviderId;
+  const locked = profileDraft?.modules ?? [];
+  if (locked.length) {
+    const matched = providerChoices(PROFILES, catalogManifests(), "cgp.scene", "^1.0.0", locked);
+    return matched.length === 1 ? matched[0].profileId : "";
+  }
+  return options.length === 1 ? options[0].profileId : "";
+}
+function profileProvidesCapability(profileId: string, capability: string): boolean {
+  return providerChoices(PROFILES.filter((item) => item.id === profileId), catalogManifests(), capability, "^1.0.0").length === 1;
+}
+function surfaceComponents(providerId: string) {
+  const choice = sceneProviderOptions().find((item) => item.profileId === providerId);
+  if (!choice) return [];
+  const entry = CATALOG.find((item) => moduleIdOf(item.manifest) === choice.moduleId);
+  const surface = entry?.surface;
+  if (!surface || surface.capability !== "cgp.scene") return [];
+  return surface.components;
+}
 function manifest(entry2: CatalogEntry): Record<string, unknown> {
   return obj(entry2.manifest);
 }
@@ -273,7 +312,7 @@ const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" |
 const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: string }> = {
   overview: { eyebrow: "Workspace", title: "Platform overview", description: "A live view of the bundled examples, composition state, and host diagnostics." },
   play: { eyebrow: "Workspace", title: "Runtime", description: "The studio calls runtime slots supplied by the composition. It does not select a game by module id." },
-  world: { eyebrow: "Workspace", title: "World", description: "Edit a cgp.scene/1 document. Play uses whichever bundled profile provides org.cgp.scene-stage. The editor does not name a shipped game." },
+  world: { eyebrow: "Workspace", title: "World", description: "Edit a cgp.scene/1 document. Play uses the open project's locked modules when they provide cgp.scene. More than one provider must be chosen explicitly. The editor does not name a shipped game." },
   profiles: { eyebrow: "Workspace", title: "Composition profiles", description: "Choose an exact set of module versions. Profiles do not upgrade or select versions automatically." },
   modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CGP checkout." },
   composition: { eyebrow: "Workspace", title: "Composition", description: "Resolve a profile through Foundations and inspect its modules, slots, dependencies, and runtime state." },
@@ -415,7 +454,8 @@ function renderPlay() {
     quiesced: !!activeComposition?.quiesced,
     sessionHeld: !!storedSessionId,
   });
-  const options = PROFILES.filter((item) => item.profile.modules.some((module) => module.moduleId === "org.cgp.runtime-shell")).map((item) => '<option value="' + esc(item.id) + '"' + (selectedProfileId === item.id ? " selected" : "") + ">" + esc(item.profile.name) + "</option>").join("");
+  const shellProfiles = new Set(providerChoices(PROFILES, catalogManifests(), "runtime.shell", "^1.0.0").map((item) => item.profileId));
+  const options = PROFILES.filter((item) => shellProfiles.has(item.id)).map((item) => '<option value="' + esc(item.id) + '"' + (selectedProfileId === item.id ? " selected" : "") + ">" + esc(item.profile.name) + "</option>").join("");
   const modules = activeComposition?.order.length ? activeComposition.order.map((id) => "<li>" + esc(id) + "</li>").join("") : "<li>No composition is active.</li>";
   const diagnostics = [...compositionNotes, ...activeComposition?.diagnostics.map((item) => item.message) ?? []];
   const diagnosticText = diagnostics.length ? diagnostics.map((item) => '<div class="diagnostic-item">' + esc(item) + "</div>").join("") : '<div class="notice-empty">No composition diagnostics.</div>';
@@ -444,7 +484,7 @@ function renderView() {
     case "play":
       return renderPlay();
     case "world":
-      return renderWorld(world, sceneNote);
+      return renderWorld(world, sceneNote, sceneProviderOptions(), resolvedSceneProvider(), surfaceComponents(resolvedSceneProvider()));
     case "profiles":
       return renderProfiles();
     case "modules":
@@ -568,7 +608,7 @@ async function refreshRuntime(): Promise<void> {
   }
 }
 function profileHasScene(): boolean {
-  return selectedProfile().profile.modules.some((item) => item.moduleId === "org.cgp.scene-stage");
+  return profileProvidesCapability(selectedProfile().id, "cgp.scene");
 }
 async function failLaunch(reason: string): Promise<void> {
   let shutdown: "ok" | "throw" | "skipped" = "skipped";
@@ -1023,7 +1063,7 @@ const SCENE_EDIT: Record<string, string> = {
   "zoom-in": "zoom-in",
   "zoom-out": "zoom-out",
 };
-function sceneAction(action: string | undefined, id: string | undefined): boolean {
+function sceneAction(action: string | undefined, id: string | undefined, component?: string): boolean {
   if (!action) return false;
   if (action === "scene-select") {
     world = editScene(world, "select", { id });
@@ -1035,6 +1075,16 @@ function sceneAction(action: string | undefined, id: string | undefined): boolea
     try {
       world = editScene(world, "use-asset", { id });
       sceneNote = "Asset assigned.";
+    } catch (error) {
+      sceneNote = error instanceof Error ? error.message : String(error);
+    }
+    render();
+    return true;
+  }
+  if (action === "scene-component" && component) {
+    try {
+      world = editScene(world, "component", { component });
+      sceneNote = "Component added.";
     } catch (error) {
       sceneNote = error instanceof Error ? error.message : String(error);
     }
@@ -1053,6 +1103,7 @@ function sceneAction(action: string | undefined, id: string | undefined): boolea
     return true;
   }
   if (action === "scene-save") { void saveScene(); return true; }
+  if (action === "scene-export") { void exportScene(); return true; }
   if (action === "scene-play") { void playScene(); return true; }
   return false;
 }
@@ -1093,10 +1144,34 @@ async function saveScene(): Promise<void> {
   }
   render();
 }
-async function playScene(): Promise<void> {
-  const profile = PROFILES.find((item) => item.profile.modules.some((module) => module.moduleId === "org.cgp.scene-stage"));
+async function exportScene(): Promise<void> {
+  if (!profileDraft && !projectError) await refreshProjectData();
+  const providerId = resolvedSceneProvider();
+  const profile = PROFILES.find((item) => item.id === providerId);
   if (!profile) {
-    sceneNote = "No bundled profile provides org.cgp.scene-stage.";
+    sceneNote = "Choose a scene provider before exporting.";
+    render();
+    return;
+  }
+  try {
+    const result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
+      method: "POST",
+      body: JSON.stringify({ name: world.current.name, scene: world.current, modules: profile.profile.modules }),
+    });
+    sceneNote = "Exported a standalone player at " + (result.path ?? "the project export folder") + ".";
+  } catch (error) {
+    sceneNote = error instanceof Error ? error.message : String(error);
+  }
+  render();
+}
+async function playScene(): Promise<void> {
+  if (!profileDraft && !projectError) await refreshProjectData();
+  const providerId = resolvedSceneProvider();
+  const profile = PROFILES.find((item) => item.id === providerId);
+  if (!profile) {
+    sceneNote = sceneProviderOptions().length
+      ? "Choose a scene provider. The studio does not pick between packages that provide cgp.scene."
+      : "No bundled profile provides cgp.scene.";
     render();
     return;
   }
@@ -1138,7 +1213,7 @@ async function pollGamepad(): Promise<void> {
   await actRuntime(action);
 }
 async function importSceneAsset(file: File): Promise<void> {
-  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type || (file.name.endsWith(".json") ? "application/json" : "");
+  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type || (file.name.endsWith(".png") ? "image/png" : file.name.endsWith(".jpg") || file.name.endsWith(".jpeg") ? "image/jpeg" : file.name.endsWith(".wav") ? "audio/wav" : file.name.endsWith(".json") ? "application/json" : "");
   const allowed = new Set(["image/png", "image/jpeg", "audio/wav", "application/json"]);
   if (!allowed.has(mime)) {
     sceneNote = "Import accepts png, jpeg, wav, or json.";
@@ -1217,6 +1292,18 @@ async function runComposition(stay = false) {
 app.addEventListener("click", async (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  if (target instanceof HTMLCanvasElement && target.id === "scene-board") {
+    const rect = target.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * (target.width / rect.width);
+    const y = (event.clientY - rect.top) * (target.height / rect.height);
+    const id = entityAt(world.current, x, y);
+    if (id) {
+      world = editScene(world, "select", { id });
+      sceneNote = world.current.name;
+      render();
+    }
+    return;
+  }
   const viewButton = target.closest<HTMLElement>("[data-view]");
   if (viewButton) {
     const view = viewButton.dataset.view as View | undefined;
@@ -1289,7 +1376,7 @@ app.addEventListener("click", async (event) => {
   }
   if (actionButton.dataset.action === "clock-step") await actRuntime("step");
   if (actionButton.dataset.action === "poll-gamepad") await pollGamepad();
-  if (sceneAction(actionButton.dataset.action, actionButton.dataset.id)) return;
+  if (sceneAction(actionButton.dataset.action, actionButton.dataset.id, actionButton.dataset.type)) return;
   if (actionButton.dataset.action === "load-asset" && actionButton.dataset.module && actionButton.dataset.path) {
     await loadListedAsset(actionButton.dataset.module, actionButton.dataset.path);
   }
@@ -1351,6 +1438,11 @@ app.addEventListener("change", (event) => {
     lanternNote = "Bundled profile selected. Launch composes the catalog, not the stored project.";
     render();
   }
+  if (target instanceof HTMLSelectElement && target.dataset.control === "scene-provider") {
+    sceneProviderId = target.value;
+    sceneNote = "Scene provider selected. Play uses that package. The open project file changes only when you save the project profile.";
+    render();
+  }
 });
 app.addEventListener("change", async (event) => {
   const target = event.target;
@@ -1368,6 +1460,19 @@ app.addEventListener("change", async (event) => {
       sceneNote = "Parent updated.";
     } catch (error) {
       sceneNote = error instanceof Error ? error.message : String(error);
+    }
+    render();
+  }
+  if (target instanceof HTMLInputElement && target.dataset.control === "component-field" && target.dataset.component && target.dataset.key) {
+    const value = target.type === "number" ? Number(target.value) : target.value;
+    if (typeof value === "number" && !Number.isFinite(value)) sceneNote = "Component value is not a number.";
+    else {
+      try {
+        world = editScene(world, "component-field", { component: target.dataset.component, field: target.dataset.key, value });
+        sceneNote = "Component updated.";
+      } catch (error) {
+        sceneNote = error instanceof Error ? error.message : String(error);
+      }
     }
     render();
   }

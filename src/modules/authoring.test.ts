@@ -8,10 +8,13 @@ import { emptyMix, setPaused, startVoice, audibleGain } from "./audio-mix.ts";
 import { actionFromGamepad } from "./input-map.ts";
 import { afterLaunchFailure, stopAvailable } from "./launch-guard.ts";
 import { stepWorld } from "./physics-aabb.ts";
-import { packagesFor } from "./registry.ts";
+import { packagesFor, CATALOG } from "./registry.ts";
+import { PROFILES } from "./profiles.ts";
+import { providerChoices } from "./provider-select.ts";
+import { decodeWavPcm } from "./wav-pcm.ts";
 import { editScene, historyOf, sceneError } from "./scene.ts";
 import { takeFixedSteps } from "./schedule.ts";
-import { defaultSettings, settingsError, shutdownPlan } from "../../apps/desktop/lifecycle.ts";
+import { defaultSettings, runShutdown, settingsError, shutdownPlan } from "../../apps/desktop/lifecycle.ts";
 
 const MOOR = ["org.cgp.runtime-shell", "org.cgp.moor-line"];
 const SCENE = ["org.cgp.runtime-shell", "org.cgp.scene-stage"];
@@ -137,14 +140,106 @@ describe("authoring systems", () => {
     assert.equal(stopAvailable({ runtimeActive: true, quiesced: true, sessionHeld: false }), false);
   });
 
-  it("orders desktop shutdown without opening a window", () => {
+  it("orders desktop shutdown without opening a window", async () => {
     assert.equal(settingsError(defaultSettings()), undefined);
     assert.deepEqual(shutdownPlan({ session: true, composition: true, server: true }), [
-      "release-session",
       "shutdown-composition",
+      "release-session",
       "close-server",
       "quit",
     ]);
     assert.equal(settingsError({ width: 100, height: 800, maximized: false, lastProject: "" }), "Window width is out of range.");
+    const order: string[] = [];
+    assert.deepEqual(await runShutdown({ session: true, composition: true, server: true }, {
+      shutdownComposition: () => { order.push("composition"); },
+      releaseSession: () => { order.push("session"); },
+      closeServer: () => { order.push("server"); },
+      quit: () => { order.push("quit"); },
+    }), ["shutdown-composition", "release-session", "close-server", "quit"]);
+    assert.deepEqual(order, ["composition", "session", "server", "quit"]);
+    const leaked: string[] = [];
+    await assert.rejects(runShutdown({ session: true, composition: true, server: true }, {
+      shutdownComposition: () => { throw new Error("composition still running"); },
+      releaseSession: () => { leaked.push("session"); },
+      closeServer: () => { leaked.push("server"); },
+      quit: () => { leaked.push("quit"); },
+    }));
+    assert.deepEqual(leaked, []);
+  });
+
+  it("discovers scene providers by capability and keeps their outcomes apart", async () => {
+    const ignored = providerChoices(
+      [{ id: "named", profile: { modules: [{ moduleId: "org.cgp.scene-stage", version: "1.0.0" }] } }],
+      [{ moduleId: "org.cgp.scene-stage", name: "Name only", version: "1.0.0", provides: [] }],
+      "cgp.scene",
+      "^1.0.0",
+    );
+    assert.deepEqual(ignored, []);
+    const discovered = providerChoices(
+      [{ id: "board", profile: { modules: [{ moduleId: "org.example.board", version: "1.2.0" }] } }],
+      [{ moduleId: "org.example.board", name: "Board", version: "1.2.0", provides: [{ capability: "cgp.scene", version: "1.2.0" }] }],
+      "cgp.scene",
+      "^1.0.0",
+    );
+    assert.equal(discovered[0]?.name, "Board");
+    assert.equal(discovered[0]?.moduleId, "org.example.board");
+    const manifests = CATALOG.map((entry) => {
+      const row = entry.manifest as { moduleId?: string; name?: string; version?: string; provides?: { capability: string; version: string }[] };
+      return { moduleId: row.moduleId ?? "", name: row.name ?? "", version: row.version ?? "", provides: row.provides ?? [] };
+    });
+    const choices = providerChoices(PROFILES, manifests, "cgp.scene", "^1.0.0");
+    assert.equal(choices.length, 2);
+    assert.equal(new Set(choices.map((item) => item.moduleId)).size, 2);
+    let history = editScene(historyOf(), "add");
+    history = editScene(history, "component", { component: "player" });
+    history = editScene(history, "add");
+    history = editScene(history, "component", { component: "objective" });
+    history = editScene(history, "component-field", { component: "objective", field: "target", value: "object" });
+    history = editScene(history, "component-field", { component: "objective", field: "kind", value: "touch" });
+    history = editScene(history, "transform", { field: "x", value: 48 });
+    history = editScene(history, "transform", { field: "y", value: 48 });
+    const details: string[] = [];
+    for (const choice of choices) {
+      const profile = PROFILES.find((item) => item.id === choice.profileId);
+      assert.ok(profile);
+      const composition = await compose(packagesFor(profile.profile.modules.map((item) => item.moduleId)), { policy: IN_PROCESS_POLICY, profileName: choice.profileId });
+      assert.equal((await callService(composition, "runtime.seed", { scene: history.current })).ok, true);
+      assert.equal((await callService(composition, "runtime.act", { action: "step" })).ok, true);
+      const status = await callService(composition, "runtime.status", {});
+      details.push(String(status.ok ? (status.output as { detail?: string }).detail : ""));
+      await composition.shutdown();
+    }
+    assert.equal(details.filter((item) => item.includes("Win")).length, 1);
+    assert.equal(details.filter((item) => item.includes("Win")).length, 1);
+    const locked = providerChoices(PROFILES, manifests, "cgp.scene", "^1.0.0", [{ moduleId: choices[0].moduleId, version: "1.0.0" }]);
+    assert.equal(locked.length, 1);
+    assert.equal(locked[0]?.moduleId, choices[0].moduleId);
+  });
+
+  it("decodes a 16-bit PCM wav into samples the mixer can play", () => {
+    const samples = [0, 16384, -16384];
+    const dataBytes = samples.length * 2;
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+    const write = (offset: number, text: string) => { for (let index = 0; index < text.length; index += 1) view.setUint8(offset + index, text.charCodeAt(index)); };
+    write(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    write(8, "WAVE");
+    write(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true);
+    view.setUint32(28, 16000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, "data");
+    view.setUint32(40, dataBytes, true);
+    samples.forEach((sample, index) => view.setInt16(44 + index * 2, sample, true));
+    const decoded = decodeWavPcm(new Uint8Array(buffer));
+    assert.equal(decoded.sampleRate, 8000);
+    assert.equal(decoded.pcm.length, 3);
+    assert.ok(Math.abs(decoded.pcm[1] - 0.5) < 0.01);
+    assert.throws(() => decodeWavPcm(new Uint8Array(8)), /too small/);
   });
 });

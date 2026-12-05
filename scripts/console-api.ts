@@ -11,7 +11,8 @@ import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompo
 import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { validateProfile } from "../src/foundations/profile.ts";
 import { isModuleId } from "../src/foundations/manifest.ts";
-import { sceneError } from "../src/modules/scene.ts";
+import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
+import { writeGameExport } from "./write-export.ts";
 
 export type ConsoleApiOptions = {
   storeDirectory?: string;
@@ -94,6 +95,10 @@ function savePathFor(profilePath: string): string {
 }
 function scenePathFor(profilePath: string): string {
   return profilePath.endsWith(".json") ? profilePath.slice(0, -".json".length) + ".scene.json" : profilePath + ".scene.json";
+}
+function exportDirFor(profilePath: string): string {
+  const stem = basename(profilePath).endsWith(".json") ? basename(profilePath).slice(0, -".json".length) : basename(profilePath);
+  return join(dirname(profilePath), stem + ".export");
 }
 function isSaveDocument(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -382,7 +387,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
       }
       if (method === "POST") {
         requireLocalSameOrigin(request);
-        const body = await requestBody(request, pathname === "/api/project/scene" ? 1024 * 1024 : BODY_LIMIT);
+        const body = await requestBody(request, pathname === "/api/project/scene" || pathname === "/api/project/export" ? 1024 * 1024 : BODY_LIMIT);
         if (pathname === "/api/project/lock") {
           if (body.mode !== "create" && body.mode !== "update") throw new Error("Lockfile mode must be create or update.");
           if (!config.lockPath) throw new Error("Project lockfile path is not configured. Start with --lock <cgp.lock.json>.");
@@ -433,6 +438,29 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           const mode = existsSync(path) ? "update" : "create";
           writeLock(path, JSON.stringify(body.scene, null, 2) + "\n", mode);
           json(response, 200, { ok: true, mode, path });
+          return;
+        }
+        if (pathname === "/api/project/export") {
+          if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+          const dir = exportDirFor(config.profilePath);
+          if (within(config.storeDirectory, dir)) throw new Error("Export must not be written inside the content store.");
+          if (existsSync(dir)) {
+            const info = lstatSync(dir);
+            if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Export path is not a real directory.");
+          }
+          const problem = sceneError(body.scene);
+          if (problem) throw new Error(problem);
+          if (!Array.isArray(body.modules)) throw new Error("Export modules are missing.");
+          const modules = body.modules.map((item) => {
+            const row = item as { moduleId?: unknown; version?: unknown };
+            if (!row || typeof row.moduleId !== "string" || !isModuleId(row.moduleId) || typeof row.version !== "string" || row.version.length < 1 || row.version.length > 32) {
+              throw new Error("Export module pin is invalid.");
+            }
+            return { moduleId: row.moduleId, version: row.version };
+          });
+          const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
+          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument });
+          json(response, 200, { ok: true, path: dir, entry: "player.mjs" });
           return;
         }
         if (pathname === "/api/project/session/authorize") {

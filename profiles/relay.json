@@ -1,0 +1,9 @@
+{
+  "profileId": "org.cgp.scene-relay",
+  "name": "Scene relay",
+  "description": "Runtime shell plus the alternate scene provider.",
+  "modules": [
+    { "moduleId": "org.cgp.runtime-shell", "version": "1.0.0" },
+    { "moduleId": "org.cgp.scene-relay", "version": "1.0.0" }
+  ]
+}

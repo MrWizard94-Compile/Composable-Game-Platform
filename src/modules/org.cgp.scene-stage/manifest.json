@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "moduleApi": ">=1.0.0 <2.0.0",
   "requires": [{ "capability": "runtime.shell", "version": "^1.0.0" }],
+  "provides": [{ "capability": "cgp.scene", "version": "1.0.0" }],
   "save": { "version": "1.0.0" },
   "connectsTo": [
     { "slot": "runtime.seed", "contract": "runtime.seed/1" },

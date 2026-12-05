@@ -13,7 +13,13 @@ function esc(value: string): string {
 }
 
 /** Editor markup. Every button name here is wired by the console click handler. */
-export function renderWorld(history: SceneHistory, note: string): string {
+export function renderWorld(
+  history: SceneHistory,
+  note: string,
+  providers: { profileId: string; name: string; version: string }[],
+  providerId: string,
+  components: { type: string; label: string; fields: { key: string; label: string; kind: string }[] }[],
+): string {
   const scene = history.current;
   const selected = scene.entities.find((item) => item.id === history.selected);
   const rows = scene.entities.map((entity) => {
@@ -39,6 +45,26 @@ export function renderWorld(history: SceneHistory, note: string): string {
     : "<li>No imported assets.</li>";
   const preview = scenePreview(scene);
   const problem = frameError(preview);
+  const providerOptions = providers.length
+    ? providers.map((item) => '<option value="' + esc(item.profileId) + '"' + (item.profileId === providerId ? " selected" : "") + ">" + esc(item.name) + " " + esc(item.version) + "</option>").join("")
+    : '<option value="">No cgp.scene provider</option>';
+  const addComponents = selected
+    ? components.filter((item) => !selected.components.some((component) => component.type === "field" && component.name === item.type)).map((item) => '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-component" data-type="' + esc(item.type) + '">Add ' + esc(item.label) + "</button>").join("")
+    : "";
+  const componentFields = selected
+    ? components.flatMap((item) => {
+      const component = selected.components.find((row) => row.type === "field" && row.name === item.type);
+      if (!component || component.type !== "field") return [];
+      return item.fields.map((field) => {
+        const current = component.values[field.key];
+        const shown = current === undefined ? "" : String(current);
+        const input = field.kind === "number"
+          ? '<input class="cgp-control" data-control="component-field" data-component="' + esc(item.type) + '" data-key="' + esc(field.key) + '" type="number" value="' + esc(shown) + '">'
+          : '<input class="cgp-control" data-control="component-field" data-component="' + esc(item.type) + '" data-key="' + esc(field.key) + '" value="' + esc(shown) + '">';
+        return '<label class="search-control">' + esc(field.label) + input + "</label>";
+      });
+    }).join("")
+    : "";
   return '<div class="world-layout"><div class="world-stage"><canvas id="scene-board" class="lantern-board" width="420" height="240" aria-label="Scene preview"></canvas>'
     + '<div class="lantern-actions">'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="camera-left">Pan left</button>'
@@ -49,6 +75,7 @@ export function renderWorld(history: SceneHistory, note: string): string {
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="zoom-out">Zoom out</button>'
     + "</div></div><div class=\"world-side\">"
     + '<div class="lantern-actions">'
+    + '<label class="search-control">Scene provider<select class="cgp-control" data-control="scene-provider">' + providerOptions + "</select></label>"
     + '<button class="cgp-button cgp-button--primary" type="button" data-action="scene-add">Add object</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-duplicate">Duplicate</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-delete">Delete</button>'
@@ -57,13 +84,15 @@ export function renderWorld(history: SceneHistory, note: string): string {
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-grid">Grid ' + scene.grid + "</button>"
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-body">Attach body</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-unbody">Remove body</button>'
+    + addComponents
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-new">New scene</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-save">Save scene</button>'
+    + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-export">Export game</button>'
     + '<button class="cgp-button cgp-button--primary" type="button" data-action="scene-play">Play scene</button>'
     + "</div>"
     + '<p id="scene-note">' + esc(note || problem || scene.name) + "</p>"
     + '<div class="world-hierarchy" aria-label="Scene hierarchy">' + (rows || '<p class="notice-empty">The scene is empty.</p>') + "</div>"
-    + '<div class="world-fields">' + fields + "</div>"
+    + '<div class="world-fields">' + fields + componentFields + "</div>"
     + '<label class="search-control">Import asset<input class="cgp-control" data-control="scene-import" type="file" accept="image/png,image/jpeg,audio/wav,application/json"></label>'
     + "<ul>" + assets + "</ul>"
     + '<p class="table-secondary">Zoom ' + scene.camera.zoom + " · camera " + scene.camera.x + "," + scene.camera.y + "</p>"

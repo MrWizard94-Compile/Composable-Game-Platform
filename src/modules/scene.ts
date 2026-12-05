@@ -19,7 +19,8 @@ export type BodyComponent = {
   layer: number;
   mask: number;
 };
-export type SceneComponent = SpriteComponent | BodyComponent;
+export type FieldComponent = { type: "field"; name: string; values: Record<string, string | number | boolean> };
+export type SceneComponent = SpriteComponent | BodyComponent | FieldComponent;
 export type SceneEntity = {
   id: string;
   name: string;
@@ -77,10 +78,13 @@ export function sceneError(value: unknown): string | undefined {
     if (Math.abs(transform.x) > 10000 || Math.abs(transform.y) > 10000) return "Scene position is out of range.";
     if (transform.scaleX <= 0 || transform.scaleY <= 0 || transform.scaleX > 8 || transform.scaleY > 8) return "Scene scale is out of range.";
     if (!Array.isArray(entity.components) || entity.components.length > 8) return "Scene components are invalid.";
+    const seen = new Set<string>();
     let sprites = 0;
     let bodies = 0;
     for (const component of entity.components) {
-      if (!component || typeof component !== "object") return "Scene component is invalid.";
+      if (!component || typeof component !== "object" || typeof component.type !== "string") return "Scene component is invalid.";
+      if (component.type !== "field" && seen.has(component.type)) return "Scene component is invalid.";
+      if (component.type !== "field") seen.add(component.type);
       if (component.type === "sprite") {
         sprites += 1;
         if (!finite(component.w) || !finite(component.h) || component.w <= 0 || component.h <= 0 || component.w > 2048 || component.h > 2048) return "Sprite size is invalid.";
@@ -91,6 +95,22 @@ export function sceneError(value: unknown): string | undefined {
         if (typeof component.dynamic !== "boolean" || typeof component.solid !== "boolean" || typeof component.gravity !== "boolean") return "Body flags are invalid.";
         if (![component.vx, component.vy].every(finite)) return "Body velocity is invalid.";
         if (!Number.isSafeInteger(component.layer) || !Number.isSafeInteger(component.mask) || component.layer < 0 || component.mask < 0 || component.layer > 255 || component.mask > 255) return "Body filter is invalid.";
+      } else if (component.type === "field") {
+        if (!ID.test(component.name)) return "Component name is invalid.";
+        if (seen.has("field:" + component.name)) return "Scene component is invalid.";
+        seen.add("field:" + component.name);
+        const values = component.values;
+        if (!values || typeof values !== "object" || Array.isArray(values)) return "Component values are invalid.";
+        const keys = Object.keys(values);
+        if (keys.length > 8) return "Component has too many fields.";
+        for (const key of keys) {
+          if (!ID.test(key)) return "Component field name is invalid.";
+          const value = values[key];
+          if (typeof value === "boolean") continue;
+          if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10000) continue;
+          if (typeof value === "string" && value.length <= 40 && !value.includes("\0")) continue;
+          return "Component field value is invalid.";
+        }
       } else return "Scene component type is unknown.";
     }
     if (sprites > 1 || bodies > 1) return "An entity has one sprite and one body.";
@@ -218,6 +238,42 @@ export function removeBody(scene: SceneDocument, id: string): SceneDocument {
   return next;
 }
 
+export function attachField(scene: SceneDocument, id: string, type: string): SceneDocument {
+  if (!ID.test(type) || type === "sprite" || type === "body") throw new Error("Component type is invalid.");
+  const next = clone(scene);
+  const entity = next.entities.find((item) => item.id === id);
+  if (!entity) throw new Error("Nothing is selected.");
+  if (entity.components.some((item) => item.type === "field" && item.name === type)) return next;
+  entity.components.push({ type: "field", name: type, values: {} });
+  const problem = sceneError(next);
+  if (problem) throw new Error(problem);
+  return next;
+}
+
+export function patchField(scene: SceneDocument, id: string, type: string, key: string, value: string | number | boolean): SceneDocument {
+  const next = clone(scene);
+  const entity = next.entities.find((item) => item.id === id);
+  const component = entity?.components.find((item) => item.type === "field" && item.name === type);
+  if (!entity || !component || !("values" in component)) throw new Error("That component is not on the selection.");
+  component.values = { ...component.values, [key]: value };
+  const problem = sceneError(next);
+  if (problem) throw new Error(problem);
+  return next;
+}
+
+/** Top-most sprite under a canvas pixel. Rotation is ignored. */
+export function entityAt(scene: SceneDocument, x: number, y: number): string | undefined {
+  const zoom = scene.camera.zoom;
+  const sprites = worldSprites(scene);
+  for (let index = sprites.length - 1; index >= 0; index -= 1) {
+    const sprite = sprites[index];
+    const left = (sprite.x - scene.camera.x) * zoom;
+    const top = (sprite.y - scene.camera.y) * zoom;
+    if (x >= left && y >= top && x < left + sprite.w * zoom && y < top + sprite.h * zoom) return sprite.id;
+  }
+  return undefined;
+}
+
 export function moveCamera(scene: SceneDocument, dx: number, dy: number): SceneDocument {
   const next = clone(scene);
   next.camera = { ...next.camera, x: next.camera.x + dx, y: next.camera.y + dy };
@@ -318,7 +374,7 @@ function remember(history: SceneHistory, next: SceneDocument, selected?: string)
   };
 }
 
-export function editScene(history: SceneHistory, action: string, extra?: { id?: string; field?: string; value?: number | string | null }): SceneHistory {
+export function editScene(history: SceneHistory, action: string, extra?: { id?: string; field?: string; value?: number | string | boolean | null; component?: string }): SceneHistory {
   const scene = history.current;
   if (action === "undo") {
     const previous = history.past[history.past.length - 1];
@@ -343,6 +399,10 @@ export function editScene(history: SceneHistory, action: string, extra?: { id?: 
   if (action === "select") return { ...history, selected: extra?.id };
   if (action === "body" && history.selected) return remember(history, attachBody(scene, history.selected));
   if (action === "unbody" && history.selected) return remember(history, removeBody(scene, history.selected));
+  if (action === "component" && history.selected && extra?.component) return remember(history, attachField(scene, history.selected, extra.component));
+  if (action === "component-field" && history.selected && extra?.component && extra.field && (typeof extra.value === "number" || typeof extra.value === "string" || typeof extra.value === "boolean")) {
+    return remember(history, patchField(scene, history.selected, extra.component, extra.field, extra.value));
+  }
   if (action === "grid") return remember(history, toggleGrid(scene));
   if (action === "camera-left") return remember(history, moveCamera(scene, -16, 0));
   if (action === "camera-right") return remember(history, moveCamera(scene, 16, 0));

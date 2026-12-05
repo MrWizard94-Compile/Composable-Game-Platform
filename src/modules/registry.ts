@@ -94,7 +94,10 @@ import { implementation as drillRuntime } from "./org.cgp.drill-runtime/module.t
 import moorLineManifest from "./org.cgp.moor-line/manifest.json" with { type: "json" };
 import { implementation as moorLine } from "./org.cgp.moor-line/module.ts";
 import sceneStageManifest from "./org.cgp.scene-stage/manifest.json" with { type: "json" };
-import { implementation as sceneStage } from "./org.cgp.scene-stage/module.ts";
+import { implementation as sceneStage, surface as sceneSurface } from "./org.cgp.scene-stage/module.ts";
+import sceneRelayManifest from "./org.cgp.scene-relay/manifest.json" with { type: "json" };
+import { implementation as sceneRelay, surface as relaySurface } from "./org.cgp.scene-relay/module.ts";
+import type { ModuleSurface } from "./provider-select.ts";
 
 export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Runtime" | "Moor" | "Scene" | "Faults";
 
@@ -103,6 +106,7 @@ export type CatalogEntry = {
   defaultOn: boolean;
   manifest: unknown;
   implementation?: ModuleImplementation;
+  surface?: ModuleSurface;
 };
 
 function entry(
@@ -110,8 +114,9 @@ function entry(
   defaultOn: boolean,
   manifest: unknown,
   implementation?: ModuleImplementation,
+  surface?: ModuleSurface,
 ): CatalogEntry {
-  return { group, defaultOn, manifest, implementation };
+  return surface ? { group, defaultOn, manifest, implementation, surface } : { group, defaultOn, manifest, implementation };
 }
 
 /** Bundled packages. Filesystem discovery of the same folders is the headless path. */
@@ -158,7 +163,8 @@ export const CATALOG: readonly CatalogEntry[] = [
   entry("Play", false, playRuntimeManifest, playRuntime),
   entry("Drill", false, drillRuntimeManifest, drillRuntime),
   entry("Moor", false, moorLineManifest, moorLine),
-  entry("Scene", false, sceneStageManifest, sceneStage),
+  entry("Scene", false, sceneStageManifest, sceneStage, sceneSurface),
+  entry("Scene", false, sceneRelayManifest, sceneRelay, relaySurface),
   entry("Faults", false, cycleAlphaManifest),
   entry("Faults", false, cycleBetaManifest),
   entry("Faults", false, initFaultManifest, initFault),
@@ -170,9 +176,11 @@ export const CATALOG: readonly CatalogEntry[] = [
 ];
 
 export function moduleIdOf(manifest: unknown): string {
-  if (manifest && typeof manifest === "object" && "moduleId" in manifest) {
-    const id = (manifest as { moduleId?: unknown }).moduleId;
-    if (typeof id === "string") return id;
+  if (manifest && typeof manifest === "object") {
+    if ("moduleId" in manifest && typeof (manifest as { moduleId?: unknown }).moduleId === "string") {
+      return (manifest as { moduleId: string }).moduleId;
+    }
+    if ("manifest" in manifest) return moduleIdOf((manifest as { manifest: unknown }).manifest);
   }
   return "";
 }

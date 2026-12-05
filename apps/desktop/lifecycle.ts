@@ -25,12 +25,35 @@ export function settingsError(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Ordered cleanup. A step is omitted when that resource is not open. */
+/** Ordered cleanup. Composition shutdown finishes before a package lease is released. */
 export function shutdownPlan(open: { session: boolean; composition: boolean; server: boolean }): string[] {
   const steps: string[] = [];
-  if (open.session) steps.push("release-session");
   if (open.composition) steps.push("shutdown-composition");
+  if (open.session) steps.push("release-session");
   if (open.server) steps.push("close-server");
   steps.push("quit");
   return steps;
+}
+
+export type ShutdownHooks = {
+  shutdownComposition: () => Promise<void> | void;
+  releaseSession: () => Promise<void> | void;
+  closeServer: () => Promise<void> | void;
+  quit: () => Promise<void> | void;
+};
+
+/** Runs the plan. A thrown step leaves every later step, including lease release, uncalled. */
+export async function runShutdown(
+  open: { session: boolean; composition: boolean; server: boolean },
+  hooks: ShutdownHooks,
+): Promise<string[]> {
+  const plan = shutdownPlan(open);
+  for (const step of plan) {
+    if (step === "shutdown-composition") await hooks.shutdownComposition();
+    else if (step === "release-session") await hooks.releaseSession();
+    else if (step === "close-server") await hooks.closeServer();
+    else if (step === "quit") await hooks.quit();
+    else throw new Error("Unknown shutdown step.");
+  }
+  return plan;
 }

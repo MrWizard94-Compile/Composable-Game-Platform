@@ -1,8 +1,26 @@
 import type { LifecycleContext, ModuleImplementation } from "../../foundations/host.ts";
 import { stepWorld, type WorldBody } from "../physics-aabb.ts";
-import { emptyScene, sceneError, scenePreview, worldSprites, type SceneDocument } from "../scene.ts";
+import type { ModuleSurface } from "../provider-select.ts";
+import { emptyScene, sceneError, scenePreview, worldSprites, type SceneDocument, type SceneEntity } from "../scene.ts";
+import { bytesFromBase64, decodeWavPcm } from "../wav-pcm.ts";
 
 type Stage = { scene: SceneDocument; tick: number; lastMs: number; note: string };
+
+export const surface: ModuleSurface = {
+  capability: "cgp.scene",
+  version: "1.0.0",
+  components: [
+    { type: "player", label: "Player", fields: [{ key: "speed", label: "Speed", kind: "number", min: 0, max: 64 }] },
+    {
+      type: "objective",
+      label: "Objective",
+      fields: [
+        { key: "target", label: "Target id", kind: "text" },
+        { key: "kind", label: "touch or avoid", kind: "text" },
+      ],
+    },
+  ],
+};
 
 function stageOf(kept: unknown): Stage {
   if (!kept || typeof kept !== "object" || !("scene" in kept)) throw new Error("Scene stage has no composition state.");
@@ -59,6 +77,54 @@ function applyBodies(scene: SceneDocument, stepped: WorldBody[]): void {
   }
 }
 
+function field(entity: SceneEntity, name: string): Record<string, string | number | boolean> | undefined {
+  for (const component of entity.components) {
+    if (component.type === "field" && component.name === name) return component.values;
+  }
+  return undefined;
+}
+
+function movePlayer(scene: SceneDocument, action: string): void {
+  const player = scene.entities.find((entity) => field(entity, "player"));
+  if (!player) throw new Error("Scene stage action is unknown.");
+  const speedValue = field(player, "player")?.speed;
+  const speed = typeof speedValue === "number" ? speedValue : 8;
+  if (action === "east") player.transform.x += speed;
+  else if (action === "west") player.transform.x -= speed;
+  else if (action === "south") player.transform.y += speed;
+  else if (action === "north") player.transform.y -= speed;
+  else throw new Error("Scene stage action is unknown.");
+}
+
+function verdict(scene: SceneDocument): string {
+  const sprites = new Map(worldSprites(scene).map((item) => [item.id, item]));
+  for (const entity of scene.entities) {
+    const objective = field(entity, "objective");
+    if (!objective || typeof objective.target !== "string") continue;
+    const self = sprites.get(entity.id);
+    const target = sprites.get(objective.target);
+    if (!self || !target) continue;
+    const hit = self.x < target.x + target.w && self.x + self.w > target.x && self.y < target.y + target.h && self.y + self.h > target.y;
+    if (!hit) continue;
+    if (objective.kind === "touch") return "Win";
+    if (objective.kind === "avoid") return "Fail";
+  }
+  return "";
+}
+
+function wavTone(scene: SceneDocument, cue: string): { cue: string; pcm: number[]; sampleRate: number; channel: string; gain: number } | undefined {
+  const asset = scene.assets.find((item) => item.mime === "audio/wav");
+  if (!asset) return undefined;
+  try {
+    const decoded = decodeWavPcm(bytesFromBase64(asset.data));
+    const pcm = decoded.pcm.slice(0, 4000);
+    if (!pcm.length) return undefined;
+    return { cue, pcm, sampleRate: decoded.sampleRate, channel: "sfx", gain: 0.2 };
+  } catch {
+    return undefined;
+  }
+}
+
 export const implementation: ModuleImplementation = {
   register(ctx) {
     const stage: Stage = { scene: emptyScene(), tick: 0, lastMs: 0, note: "Empty scene." };
@@ -76,8 +142,14 @@ export const implementation: ModuleImplementation = {
       id: "bindings",
       payload() {
         return {
-          actions: [{ id: "step", label: "Step" }],
-          keys: { " ": "step" },
+          actions: [
+            { id: "step", label: "Step" },
+            { id: "north", label: "North" },
+            { id: "west", label: "West" },
+            { id: "south", label: "South" },
+            { id: "east", label: "East" },
+          ],
+          keys: { " ": "step", w: "north", a: "west", s: "south", d: "east" },
           devices: ["keyboard", "button", "gamepad"],
         };
       },
@@ -86,15 +158,24 @@ export const implementation: ModuleImplementation = {
       id: "act",
       payload(input: unknown) {
         const action = input && typeof input === "object" && "action" in input ? (input as { action?: unknown }).action : undefined;
-        if (action !== "step") throw new Error("Scene stage action is unknown.");
+        if (action === "east" || action === "west" || action === "north" || action === "south") movePlayer(stage.scene, String(action));
+        else if (action !== "step") throw new Error("Scene stage action is unknown.");
         const started = Date.now();
-        const stepped = stepWorld(bodies(stage.scene), 1, 1);
-        applyBodies(stage.scene, stepped.bodies);
+        if (action === "step") {
+          const stepped = stepWorld(bodies(stage.scene), 1, 1);
+          applyBodies(stage.scene, stepped.bodies);
+          const triggers = stepped.hits.filter((hit) => hit.trigger).length;
+          stage.lastMs = Math.max(0, Date.now() - started);
+          stage.tick += 1;
+          const outcome = verdict(stage.scene);
+          stage.note = "Tick " + stage.tick + " · " + stage.lastMs + " ms · triggers " + triggers + (outcome ? " · " + outcome : "");
+          return { note: stage.note, cue: outcome === "Win" || triggers > 0 ? "hit" : "step" };
+        }
+        stage.lastMs = 0;
         stage.tick += 1;
-        stage.lastMs = Math.max(0, Date.now() - started);
-        const triggers = stepped.hits.filter((hit) => hit.trigger).length;
-        stage.note = "Tick " + stage.tick + " · " + stage.lastMs + " ms · triggers " + triggers;
-        return { note: stage.note, cue: triggers > 0 ? "hit" : "step" };
+        const outcome = verdict(stage.scene);
+        stage.note = "Tick " + stage.tick + " · " + String(action) + (outcome ? " · " + outcome : "");
+        return { note: stage.note, cue: outcome === "Win" ? "hit" : "step" };
       },
     });
     ctx.contribute("runtime.frame", {
@@ -113,8 +194,11 @@ export const implementation: ModuleImplementation = {
       id: "tone",
       payload(input: unknown) {
         const cue = input && typeof input === "object" && "cue" in input ? (input as { cue?: unknown }).cue : undefined;
-        if (cue === "hit") return { cue, hz: 520, ms: 90, channel: "sfx" };
-        if (cue === "step") return { cue, hz: 180, ms: 30, channel: "sfx" };
+        const name = typeof cue === "string" ? cue : "";
+        const played = wavTone(stage.scene, name || "step");
+        if (played && (name === "hit" || name === "step")) return played;
+        if (name === "hit") return { cue: name, hz: 520, ms: 90, channel: "sfx" };
+        if (name === "step") return { cue: name, hz: 180, ms: 30, channel: "sfx" };
         throw new Error("Scene tone cue is unknown.");
       },
     });
