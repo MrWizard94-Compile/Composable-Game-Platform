@@ -1,6 +1,6 @@
 /**
- * Desktop process order. The window toolkit is separate from this plan.
- * Settings are JSON the shell stores beside the user data directory.
+ * Settings and shutdown order for the Electron shell in main.ts.
+ * This module does not open a window and is not installation evidence.
  */
 
 export type DesktopSettings = {
@@ -8,10 +8,11 @@ export type DesktopSettings = {
   height: number;
   maximized: boolean;
   lastProject: string;
+  recents: string[];
 };
 
 export function defaultSettings(): DesktopSettings {
-  return { width: 1280, height: 800, maximized: false, lastProject: "" };
+  return { width: 1280, height: 800, maximized: false, lastProject: "", recents: [] };
 }
 
 export function settingsError(value: unknown): string | undefined {
@@ -22,6 +23,10 @@ export function settingsError(value: unknown): string | undefined {
   if (typeof row.maximized !== "boolean") return "Maximized flag is invalid.";
   if (typeof row.lastProject !== "string" || row.lastProject.length > 512) return "Last project path is invalid.";
   if (row.lastProject.includes("\0")) return "Last project path is invalid.";
+  if (!Array.isArray(row.recents) || row.recents.length > 8) return "Recent projects are invalid.";
+  for (const item of row.recents) {
+    if (typeof item !== "string" || item.length < 1 || item.length > 512 || item.includes("\0")) return "Recent projects are invalid.";
+  }
   return undefined;
 }
 

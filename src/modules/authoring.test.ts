@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { callService } from "../foundations/dispatch.ts";
 import { compose } from "../foundations/host.ts";
@@ -14,7 +17,10 @@ import { providerChoices } from "./provider-select.ts";
 import { decodeWavPcm } from "./wav-pcm.ts";
 import { editScene, historyOf, sceneError } from "./scene.ts";
 import { takeFixedSteps } from "./schedule.ts";
+import { validateProfile } from "../foundations/profile.ts";
 import { defaultSettings, runShutdown, settingsError, shutdownPlan } from "../../apps/desktop/lifecycle.ts";
+import { blankProfile, rememberProject, writeBlankProject } from "../../apps/desktop/projects.ts";
+import { createConsoleServer } from "../../scripts/serve-console.ts";
 
 const MOOR = ["org.cgp.runtime-shell", "org.cgp.moor-line"];
 const SCENE = ["org.cgp.runtime-shell", "org.cgp.scene-stage"];
@@ -149,6 +155,7 @@ describe("authoring systems", () => {
       "quit",
     ]);
     assert.equal(settingsError({ width: 100, height: 800, maximized: false, lastProject: "" }), "Window width is out of range.");
+    assert.equal(settingsError({ ...defaultSettings(), recents: ["ok", "x".repeat(513)] }), "Recent projects are invalid.");
     const order: string[] = [];
     assert.deepEqual(await runShutdown({ session: true, composition: true, server: true }, {
       shutdownComposition: () => { order.push("composition"); },
@@ -165,6 +172,43 @@ describe("authoring systems", () => {
       quit: () => { leaked.push("quit"); },
     }));
     assert.deepEqual(leaked, []);
+  });
+
+  it("creates an empty project and can point the studio at another folder", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cgp-project-"));
+    mkdirSync(join(root, "one"));
+    const first = writeBlankProject(join(root, "one"));
+    const again = writeBlankProject(first.directory);
+    assert.equal(again.created, false);
+    const profile = blankProfile("Harbor");
+    assert.equal(validateProfile(profile).ok, true);
+    assert.equal(profile.modules.length, 0);
+    assert.equal(profile.profileId, "local.harbor");
+    assert.equal(JSON.stringify(profile).includes("scene-stage"), false);
+    assert.deepEqual(rememberProject(["/tmp/old", first.directory], first.directory), [first.directory, "/tmp/old"]);
+    const server = createConsoleServer({
+      consoleRoot: root,
+      storeDirectory: join(root, "store"),
+      profilePath: first.profilePath,
+      lockPath: first.lockPath,
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Studio server did not listen.");
+    mkdirSync(join(root, "two"));
+    const second = writeBlankProject(join(root, "two"));
+    server.rebind({
+      storeDirectory: join(root, "store"),
+      profilePath: second.profilePath,
+      lockPath: second.lockPath,
+    });
+    const response = await fetch("http://127.0.0.1:" + address.port + "/api/status");
+    const status = await response.json() as { profilePath?: string };
+    assert.equal(status.profilePath, second.profilePath);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   });
 
   it("discovers scene providers by capability and keeps their outcomes apart", async () => {

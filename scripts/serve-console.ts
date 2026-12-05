@@ -4,7 +4,6 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConsoleApiHandler, type ConsoleApiOptions } from "./console-api.ts";
 
-const root = resolve(fileURLToPath(new URL("../dist/console/", import.meta.url)));
 const contentTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -15,8 +14,16 @@ const contentTypes: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
 };
 
-export function createConsoleServer(options: ConsoleApiOptions = {}): Server {
+export type ConsoleServerOptions = ConsoleApiOptions & { consoleRoot?: string };
+
+export type ConsoleServer = Server & {
+  rebind(options: ConsoleApiOptions): void;
+  sessionCount(): number;
+};
+
+export function createConsoleServer(options: ConsoleServerOptions = {}): ConsoleServer {
   const api = createConsoleApiHandler(options);
+  const root = resolve(options.consoleRoot ?? fileURLToPath(new URL("../dist/console/", import.meta.url)));
   const server = createServer(async (request, response) => {
     let pathname: string;
     try {
@@ -83,7 +90,10 @@ export function createConsoleServer(options: ConsoleApiOptions = {}): Server {
     void api.drainSessions().finally(() => close(callback));
     return server;
   }) as Server["close"];
-  return server;
+  return Object.assign(server, {
+    rebind(next: ConsoleApiOptions) { api.rebind(next); },
+    sessionCount() { return api.sessionCount(); },
+  });
 }
 
 type CliOptions = ConsoleApiOptions & { port: number };
@@ -111,6 +121,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const options = parseArguments(process.argv.slice(2));
     const server = createConsoleServer(options);
+    const stop = () => {
+      server.close(() => process.exit(0));
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
     server.listen(options.port, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Console server did not open a TCP port.");

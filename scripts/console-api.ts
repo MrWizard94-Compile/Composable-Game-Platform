@@ -213,8 +213,17 @@ async function stagingEntries(config: Config) {
 }
 
 export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
-  const config = configOf(options);
+  let config = configOf(options);
   const sessions = new Map<string, LiveSession>();
+  function rebind(next: ConsoleApiOptions): void {
+    if (sessions.size > 0) throw new Error("Release the stored session before opening another project.");
+    config = configOf({
+      storeDirectory: next.storeDirectory ?? config.storeDirectory,
+      profilePath: next.profilePath,
+      lockPath: next.lockPath,
+      stagingDirectory: next.stagingDirectory ?? config.stagingDirectory,
+    });
+  }
   async function releaseSession(sessionId: string): Promise<{ released: boolean; state: "absent" | "releasing" | "release-failed" }> {
     const session = sessions.get(sessionId);
     if (!session) return { released: false, state: "absent" };
@@ -241,6 +250,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           lockConfigured: !!config.lockPath, lockPath: config.lockPath ?? null,
           lockExists: !!config.lockPath && existsSync(config.lockPath),
           stagingConfigured: !!config.stagingDirectory, stagingDirectory: config.stagingDirectory ?? null,
+          openSessions: sessions.size,
         });
         return;
       }
@@ -385,6 +395,25 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         }
         return;
       }
+      if (method === "POST" && pathname === "/api/desktop/bind") {
+        requireLoopback(request);
+        const header = request.headers["x-cgp-desktop-token"];
+        const expected = process.env.CGP_DESKTOP_TOKEN;
+        if (!expected || typeof header !== "string" || header !== expected) {
+          json(response, 403, { ok: false, error: "Desktop bind refused." });
+          return;
+        }
+        const body = await requestBody(request);
+        if (typeof body.profilePath !== "string" || typeof body.lockPath !== "string") throw new Error("Desktop bind needs a profile and a lock path.");
+        rebind({
+          storeDirectory: typeof body.storeDirectory === "string" ? body.storeDirectory : undefined,
+          stagingDirectory: typeof body.stagingDirectory === "string" ? body.stagingDirectory : undefined,
+          profilePath: body.profilePath,
+          lockPath: body.lockPath,
+        });
+        json(response, 200, { ok: true, profilePath: config.profilePath ?? null, openSessions: sessions.size });
+        return;
+      }
       if (method === "POST") {
         requireLocalSameOrigin(request);
         const body = await requestBody(request, pathname === "/api/project/scene" || pathname === "/api/project/export" ? 1024 * 1024 : BODY_LIMIT);
@@ -524,6 +553,8 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
     }
   };
   return Object.assign(handler, {
+    rebind,
+    sessionCount(): number { return sessions.size; },
     async drainSessions(): Promise<void> {
       for (const sessionId of [...sessions.keys()]) {
         try { await releaseSession(sessionId); } catch { /* keep going; the process is closing */ }

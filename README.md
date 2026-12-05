@@ -18,6 +18,10 @@ npm run console -- --store ./out/cgp-store --staging ./out/staging --profile exa
 
 Open the loopback URL printed by the server (default `http://127.0.0.1:4173`). The console has separate views for the bundled examples, the local content store, and a configured project lockfile. It uses the real local catalog, verifies referenced object bytes, registers validated staging snapshots, creates an immutable project lock from exact profile pins, and resolves that lock only when the profile, catalog entries, and stored package bytes all match.
 
+## Desktop window
+
+`npm run desktop` opens the same studio in an Electron window. Project folders are chosen from the File menu. `npm run desktop:check` drives that window. Neither command is a Windows installation. See [docs/desktop.md](docs/desktop.md).
+
 ### Prepare the example project packages
 
 The sample project pins one Wasm package and one JavaScript ESM package. Build their release and staging snapshots:

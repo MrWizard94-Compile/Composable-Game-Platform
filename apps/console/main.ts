@@ -1506,7 +1506,23 @@ app.addEventListener("input", (event) => {
   }
 });
 render();
+type DesktopBridge = Window & {
+  __cgpDesktopQuitting?: boolean;
+  __cgpDesktopShutdownComposition?: () => Promise<{ active: boolean }>;
+  __cgpDesktopReleaseSession?: () => Promise<{ held: boolean }>;
+};
+const desktopBridge = window as DesktopBridge;
+desktopBridge.__cgpDesktopShutdownComposition = async () => {
+  pauseClock();
+  if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
+  return { active: !!(activeComposition?.runtimeActive && !activeComposition.quiesced) };
+};
+desktopBridge.__cgpDesktopReleaseSession = async () => {
+  await releaseStored();
+  return { held: !!storedSessionId };
+};
 window.addEventListener("pagehide", () => {
+  if (desktopBridge.__cgpDesktopQuitting) return;
   if (!storedSessionId) return;
   const body = JSON.stringify({ sessionId: storedSessionId });
   navigator.sendBeacon("/api/project/session/release", new Blob([body], { type: "application/json" }));

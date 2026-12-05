@@ -3,7 +3,11 @@
   "private": true,
   "type": "module",
   "description": "A module host for independently packaged game systems. Separate from STRATA.",
-  "exports": { ".": "./src/foundations/index.ts" },
+  "version": "0.5.0",
+  "main": "dist/desktop/main.cjs",
+  "exports": {
+    ".": "./src/foundations/index.ts"
+  },
   "scripts": {
     "test": "node --experimental-strip-types scripts/verify-wasm.ts && node --experimental-strip-types --test src/foundations/semver.test.ts src/foundations/host.test.ts src/foundations/dispatch.test.ts src/foundations/save.test.ts src/foundations/authoring.test.ts src/foundations/profile.test.ts src/foundations/isolation.test.ts src/foundations/wasm-resources.test.ts src/foundations/browser-isolation.test.ts src/foundations/browser-wasm.test.ts src/foundations/stress.test.ts src/packages/package.test.ts src/packages/release-pipeline.test.ts src/packages/local-store.test.ts src/packages/project-lock.test.ts src/packages/activation-snapshot.test.ts src/packages/store-coordination.test.ts src/packages/store-retention.test.ts src/packages/wasm-activation.test.ts src/packages/project-activation.test.ts src/packages/package-resources.test.ts src/modules/composition.test.ts src/modules/sim.test.ts src/modules/play.test.ts src/modules/drill.test.ts src/modules/runtime.test.ts src/modules/authoring.test.ts",
     "demo": "node --experimental-strip-types src/modules/headless-demo.ts",
@@ -24,12 +28,20 @@
     "console:lantern": "node --experimental-strip-types scripts/check-lantern.ts",
     "console:studio": "node --experimental-strip-types scripts/check-studio.ts",
     "console:world": "node --experimental-strip-types scripts/check-world.ts",
+    "desktop:build": "node --experimental-strip-types scripts/build-desktop.ts",
+    "desktop": "npm run console:build && npm run desktop:build && electron dist/desktop/main.cjs",
+    "desktop:check": "node --experimental-strip-types scripts/check-desktop.ts",
+    "desktop:pack": "node --experimental-strip-types scripts/pack-desktop.ts",
     "project:lock": "node --experimental-strip-types scripts/create-project-lock.ts",
     "project:check": "node --experimental-strip-types scripts/check-project-lock.ts"
   },
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@types/node": "22.16.5",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "playwright": "1.64.0",
     "typescript": "5.7.3"
