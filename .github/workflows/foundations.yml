@@ -8,8 +8,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install development dependencies
@@ -56,8 +56,8 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install development dependencies
@@ -66,12 +66,18 @@ jobs:
         run: npx playwright install chromium
       - name: Typecheck
         run: npx tsc -p tsconfig.foundations.json --noEmit
-      - name: Build and browser-test the console, Lantern Court, and the stored studio
-        run: |
-          npm run console:check
-          npm run console:lantern
-          npm run console:studio
-          npm run console:world
+      - name: Build and browser-test the CGP console
+        shell: bash
+        run: npm run console:check
+      - name: Play Lantern Court in the console
+        shell: bash
+        run: npm run console:lantern
+      - name: Exercise the stored-project studio
+        shell: bash
+        run: npm run console:studio
+      - name: Author a scene in the world editor
+        shell: bash
+        run: npm run console:world
 
   activation:
     name: activation (${{ matrix.os }})
@@ -81,8 +87,8 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install development dependencies

@@ -42,3 +42,8 @@ export function afterLaunchFailure(
     note: reason,
   };
 }
+
+/** Stop is enabled only while a composition or a stored session still needs cleanup. */
+export function stopAvailable(open: { runtimeActive: boolean; quiesced: boolean; sessionHeld: boolean }): boolean {
+  return (open.runtimeActive && !open.quiesced) || open.sessionHeld;
+}

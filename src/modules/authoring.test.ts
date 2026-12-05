@@ -6,7 +6,7 @@ import { captureSave, restoreSave } from "../foundations/save.ts";
 import { IN_PROCESS_POLICY } from "../foundations/backend.ts";
 import { emptyMix, setPaused, startVoice, audibleGain } from "./audio-mix.ts";
 import { actionFromGamepad } from "./input-map.ts";
-import { afterLaunchFailure } from "./launch-guard.ts";
+import { afterLaunchFailure, stopAvailable } from "./launch-guard.ts";
 import { stepWorld } from "./physics-aabb.ts";
 import { packagesFor } from "./registry.ts";
 import { editScene, historyOf, sceneError } from "./scene.ts";
@@ -131,6 +131,10 @@ describe("authoring systems", () => {
     const held = afterLaunchFailure("seed failed", "ok", "throw");
     assert.equal(held.sessionHeld, true);
     assert.equal(held.compositionOpen, false);
+    assert.equal(stopAvailable({ runtimeActive: false, quiesced: true, sessionHeld: true }), true);
+    assert.equal(stopAvailable({ runtimeActive: false, quiesced: false, sessionHeld: false }), false);
+    assert.equal(stopAvailable({ runtimeActive: true, quiesced: false, sessionHeld: false }), true);
+    assert.equal(stopAvailable({ runtimeActive: true, quiesced: true, sessionHeld: false }), false);
   });
 
   it("orders desktop shutdown without opening a window", () => {

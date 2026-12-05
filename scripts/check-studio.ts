@@ -46,6 +46,20 @@ const DRILL = [
 ];
 const MOOR = ["org.cgp.runtime-shell", "org.cgp.moor-line"];
 let probedUnauthorized = false;
+async function expectReleasedRefusal(page: Page, note: string): Promise<void> {
+  await page.locator("#lantern-phase", { hasText: "Refused" }).waitFor({ timeout: 20000 });
+  await page.locator("#lantern-note", { hasText: note }).waitFor();
+  const stop = page.locator('[data-action="shutdown"]');
+  assert.equal(await stop.isEnabled(), false, "Stop stays disabled when the refusal already released the composition and session");
+  assert.equal(await page.locator("#runtime-state").getAttribute("data-state"), "refused");
+  const held = await page.evaluate(async () => {
+    const response = await fetch("/api/project/leases");
+    return response.json() as Promise<{ leases: unknown[]; sessions: unknown[] }>;
+  });
+  assert.equal(held.leases.length, 0, "refused launch left a composition lease");
+  assert.equal(held.sessions.length, 0, "refused launch left a stored session");
+  assert.equal(await page.locator('[data-action="runtime-act"]:enabled').count(), 0);
+}
 async function openStored(page: Page): Promise<void> {
   await page.locator('[data-action="launch-stored"]').click();
   const authorize = page.locator('[data-action="authorize-stored"]');
@@ -234,9 +248,7 @@ try {
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
   await openStored(page);
-  await page.locator("#lantern-phase", { hasText: "Refused" }).waitFor({ timeout: 20000 });
-  await page.locator("#lantern-note", { hasText: "play.motion" }).waitFor();
-  await page.locator('[data-action="shutdown"]').click();
+  await expectReleasedRefusal(page, "play.motion");
 
   const missingPath = join(temporaryRoot, "missing.json");
   writeFileSync(missingPath, JSON.stringify({
@@ -282,9 +294,7 @@ try {
   await page.locator('[data-action="update-lock"]').click();
   await page.locator(".api-notice", { hasText: "Updated lockfile" }).waitFor({ timeout: 20000 });
   await openStored(page);
-  await page.locator("#lantern-note", { hasText: "init-fault refused to start" }).waitFor({ timeout: 20000 });
-  await page.locator('[data-action="shutdown"]').click();
-  await page.locator("#lantern-phase", { hasText: "Stopped" }).waitFor();
+  await expectReleasedRefusal(page, "init-fault refused to start");
 
   await postProfile(page, {
     profileId: "org.cgp.studio-project",

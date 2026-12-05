@@ -4,8 +4,8 @@
 
 **Canonical Constitution:** https://github.com/MrWizard94-Compile/Agents-Constitution
 
-**Accepted source commit:** aaf6c92305b69909190bfe76c113b0c39fb54e7a
-**Local project law:** `docs/STATUS.md`, `docs/abi.md`, `docs/runtime.md`, `docs/scene.md`, `docs/adr/`, `docs/games/`, `package.json`
+**Accepted source commit:** a01e88dd529f4cec905aeefb7f94f6e218bcc630
+**Local project law:** `docs/STATUS.md`, `docs/abi.md`, `docs/runtime.md`, `docs/scene.md`, `docs/acceptance.md`, `docs/adr/`, `docs/games/`, `package.json`
 
 Read `SKILL.md`, `AGENTS.md`, `SOP.md`, and the applicability-matrix law files
 from the same verified source commit. Local mirrors are generated and may be

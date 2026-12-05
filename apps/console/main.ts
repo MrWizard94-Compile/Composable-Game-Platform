@@ -12,7 +12,7 @@ import { frameError, type Frame } from "../../src/modules/frame.ts";
 import { paintFrame } from "./frame-view.ts";
 import { renderWorld } from "./world-view.ts";
 import { editScene, historyOf, sceneError, scenePreview, type SceneDocument, type SceneHistory } from "../../src/modules/scene.ts";
-import { afterLaunchFailure } from "../../src/modules/launch-guard.ts";
+import { afterLaunchFailure, stopAvailable } from "../../src/modules/launch-guard.ts";
 import { audibleGain, emptyMix, releaseVoice, setPaused, startVoice, type MixBus } from "../../src/modules/audio-mix.ts";
 import { actionFromGamepad, type GamepadBinding } from "../../src/modules/input-map.ts";
 
@@ -410,7 +410,11 @@ function renderProject() {
 function renderPlay() {
   const running = !!activeComposition?.runtimeActive && !activeComposition.quiesced && slotReady("runtime.act");
   const locked = busy || moveBusy || !running || runtimeTerminal || storedTrust === "pending";
-  const canStop = !!activeComposition?.runtimeActive && !activeComposition.quiesced || !!storedSessionId;
+  const canStop = stopAvailable({
+    runtimeActive: !!activeComposition?.runtimeActive,
+    quiesced: !!activeComposition?.quiesced,
+    sessionHeld: !!storedSessionId,
+  });
   const options = PROFILES.filter((item) => item.profile.modules.some((module) => module.moduleId === "org.cgp.runtime-shell")).map((item) => '<option value="' + esc(item.id) + '"' + (selectedProfileId === item.id ? " selected" : "") + ">" + esc(item.profile.name) + "</option>").join("");
   const modules = activeComposition?.order.length ? activeComposition.order.map((id) => "<li>" + esc(id) + "</li>").join("") : "<li>No composition is active.</li>";
   const diagnostics = [...compositionNotes, ...activeComposition?.diagnostics.map((item) => item.message) ?? []];
