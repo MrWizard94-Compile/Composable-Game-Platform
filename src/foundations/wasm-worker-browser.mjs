@@ -8,9 +8,14 @@ import { createGuestRuntime } from "./wasm-guest-runtime.mjs";
  * }} scope
  */
 export function attachBrowserGuest(scope) {
-  const runtime = createGuestRuntime((id, ok, text) => {
-    scope.postMessage({ id, ok, text });
-  });
+  const runtime = createGuestRuntime(
+    (id, ok, text) => {
+      scope.postMessage({ id, ok, text });
+    },
+    (id, phase) => {
+      scope.postMessage({ id, phase });
+    },
+  );
   scope.onmessage = (event) => {
     runtime.onMessage(event.data);
   };

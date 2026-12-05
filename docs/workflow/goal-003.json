@@ -3,38 +3,71 @@
   "publication_mode": "git",
   "invocation": "CGP goal 003 generalized runtime and production studio",
   "law_sha": "f0cfa590719718d307bb9a5a814915021f2cc479",
-  "skill": "7.4.0",
-  "scope": "Remove game-id branches from the studio, fix session release and stored-byte trust, separate worker startup from hook time, and run a third game through the same slots. A production engine is not claimed.",
-  "baseline": "e1ca476d14368ef9b6ab6eabcd06c1c30ffa82f2",
+  "scope": "Run an independently authored game through generic runtime slots, and correct the isolate so worker startup is not hook time while a looping start function still stops at maxHookMs. Goal 003 is not a completed studio.",
+  "candidate": "isolate-startup-split-after-579619d",
   "claim": "partial",
-  "constitution_evolution": "not applied. A later green retry still does not close an observed timeout. That evidence rule was not drafted into the constitution repository in this invocation.",
   "stages": [
-    {"stage": "intake", "status": "done", "reason": "Goal 003 was taken as a partial continuation of Goal 002, not as a completed studio."},
-    {"stage": "freeze", "status": "done", "reason": "git ls-remote of Agents-Constitution HEAD matched f0cfa590719718d307bb9a5a814915021f2cc479. SKILL.md at that commit is skill 7.4.0. Product main was e1ca476d14368ef9b6ab6eabcd06c1c30ffa82f2 and matched origin/main. Remote branches were only main."},
-    {"stage": "execute", "status": "done", "reason": "Runtime slots, frame painter, AABB step, Moorline, trust gate, release state, and the load budget are in the tree."},
-    {"stage": "verify", "status": "partial", "reason": "Local Node runtime/play/drill/stress tests and Chromium console:check, console:lantern, and console:studio passed. Windows and macOS studio jobs were added and not executed here. CI on the pushed commit is the remaining browser-matrix evidence."},
-    {"stage": "close", "status": "partial", "reason": "Goal 003 is not complete. Scene editing, a production renderer, gamepad input, browser resource_read, and Windows/macOS Node JavaScript activation remain open."}
+    {"stage": 1, "status": "done", "reason": "Frozen law is skill 7.4.0 at f0cfa590719718d307bb9a5a814915021f2cc479. Goal 003 stays partial. A production renderer and scene editor are out of this claim.", "evidence": ["e-freeze"]},
+    {"stage": 2, "status": "done", "reason": "origin/main was 579619d. Foundations CI run 47469372027 failed one test: hostile package hung, because the 15s load budget also covered guest instantiation.", "evidence": ["e-ci-fail"]},
+    {"stage": 3, "status": "done", "reason": "The worker marks executing before WebAssembly.Module. Time before that mark is a 15s startup budget and is not hook time. Time after it uses maxHookMs and is hook time.", "evidence": ["e-design"]},
+    {"stage": 4, "status": "done", "reason": "Keep the hostile-package assertion. Add a delayed-executing fake so a 200ms startup cannot spend a 50ms hook budget. Do not raise the 4s hang watchdog.", "evidence": ["e-design"]},
+    {"stage": 5, "status": "done", "reason": "Node and browser workers send the executing mark. The browser harness ignores that mark. Docs describe the split.", "evidence": ["e-npm"]},
+    {"stage": 6, "status": "done", "reason": "npm test passed 315/315. The hostile package stopped in 1281ms. console:studio passed after the split, STUDIO_LAUNCH_MS 318.", "evidence": ["e-npm", "e-hostile", "e-studio"]},
+    {"stage": 7, "status": "done", "reason": "The CI failure was a caused regression, not a flake. Windows and macOS studio jobs on parent 579619d passed and do not certify this split. Node JavaScript activation on those OS jobs is still the refusal boundary.", "evidence": ["e-ci-fail", "e-studio-parent"]},
+    {"stage": 8, "status": "done", "reason": "Section 0 is scored below. Completion is withheld.", "evidence": ["e-npm"]},
+    {"stage": 9, "status": "open", "reason": "Parent 579619d is on origin/main. This startup split is not the observed remote tip until the follow-up push is fetched.", "evidence": ["e-parent-push"]},
+    {"stage": 10, "status": "done", "reason": "Constitution 7.5.0 is accepted at aaf6c92305b69909190bfe76c113b0c39fb54e7a and does not govern this call. Goal 003 remains partial.", "evidence": ["e-evolution"]}
   ],
-  "verification": {
-    "commands": [
-      "node --experimental-strip-types --test src/modules/runtime.test.ts src/modules/play.test.ts src/modules/drill.test.ts",
-      "node --experimental-strip-types --test --test-name-pattern 'worker load|spent host hook' src/foundations/stress.test.ts",
-      "npm run console:check",
-      "npm run console:lantern",
-      "npm run console:studio"
-    ],
-    "studio_launch_ms": 289,
-    "moor_east_to_berthed": "under 1s in the node test; browser reached Berthed and played a buffer at 8000 Hz"
-  },
-  "limitations": [
-    "The frame painter is not a production renderer. There is no scene editor.",
-    "Physics is one AABB step at dt 1. No rotation and no continuous collision.",
-    "Audio is one oscillator or one PCM buffer. No mixer.",
-    "Shipped games use a manual clock. The browser did not run a live fixed interval.",
-    "Stored JavaScript after authorization runs in the page. That is not a sandbox.",
-    "Browser guests still cannot resource_read. The new route is an authorized file GET.",
-    "Windows and macOS Node JavaScript activation still refuses before a lease.",
-    "Moorline's in-process closure is one boat per loaded implementation.",
-    "A later green retry does not erase the earlier Windows load timeout. The load budget split is the fix. It was not proven on Windows in this sandbox."
+  "acceptance": [
+    {"id": "moorline-studio", "criterion": "Moorline launches, berths, plays a PCM buffer, and restores through the generic studio without a game-id branch.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-studio"]},
+    {"id": "hostile-stop", "criterion": "A package whose start function loops is refused with Time limit exceeded inside the existing 4s watchdog.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-hostile"]},
+    {"id": "startup-not-hook", "criterion": "A 200ms delay before the executing mark does not spend a 50ms composition hook budget.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-startup"]},
+    {"id": "scene-editor", "criterion": "A functional scene or world editor, not a placeholder.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "browser-resource-read", "criterion": "A browser Wasm guest can resource_read its own package.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "node-js-windows", "criterion": "Windows and macOS Node JavaScript activation succeeds without weakening the lease boundary.", "status": "open", "required_evidence": ["runtime"], "evidence": []}
+  ],
+  "section0": [
+    {"item": 1, "status": "open", "reason": "The studio runs three games through runtime slots. Scene editing, a production renderer, gamepad input, and browser resource_read are not implemented. No placeholder controls were added.", "evidence": []},
+    {"item": 2, "status": "pass", "reason": "Node test script and Playwright Chromium ran on this tree.", "evidence": ["e-npm"]},
+    {"item": 3, "status": "open", "reason": "npm test reported 0 failures. tsc was not re-run. An inherited BufferSource diagnostic in package-directory.ts was previously recorded and this change does not touch that file.", "evidence": []},
+    {"item": 4, "status": "pass", "reason": "Hostile-loop, startup-budget, hook-retention, and the 315-test script passed. Studio browser flow passed after the split.", "evidence": ["e-hostile", "e-startup", "e-studio"]},
+    {"item": 5, "status": "pass", "reason": "runtime.md and STATUS.md describe the executing mark.", "evidence": ["e-design"]},
+    {"item": 6, "status": "pass", "reason": "No secret was printed. Stored-byte authorization and the lease boundary were not weakened.", "evidence": ["e-design"]},
+    {"item": 7, "status": "pass", "reason": "Studio launch measured 318ms after the split. That is one Chromium run, not a budget certification.", "evidence": ["e-studio"]},
+    {"item": 8, "status": "pass", "reason": "Node 22 as declared by package.json engines.", "evidence": ["e-npm"]},
+    {"item": 9, "status": "open", "reason": "The split is local until pushed.", "evidence": []},
+    {"item": 10, "status": "pass", "reason": "No purchases and no license change.", "evidence": ["e-design"]},
+    {"item": 11, "status": "pass", "reason": "verify-wasm reported matching dune, boundary, template, and third-party bytes before the 315 tests.", "evidence": ["e-npm"]},
+    {"item": 12, "status": "na", "reason": "No new invention, dependency, or license surface.", "evidence": []},
+    {"item": 13, "status": "na", "reason": "One integrator. No worker agents.", "evidence": []},
+    {"item": 14, "status": "pass", "reason": "This record names commands, the CI failure, and the open gates.", "evidence": ["e-ci-fail"]},
+    {"item": 15, "status": "pass", "reason": "Self-audit is in self_audit.", "evidence": ["e-audit"]}
+  ],
+  "evidence": [
+    {"id": "e-freeze", "kind": "source", "subject": "isolate-startup-split-after-579619d", "reference": "git ls-remote Agents-Constitution HEAD was f0cfa590719718d307bb9a5a814915021f2cc479. check-frozen-load.py passed for that SHA before the amendment. Skill 7.4.0."},
+    {"id": "e-ci-fail", "kind": "source", "subject": "isolate-startup-split-after-579619d", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/47469372027 job test failed authoring.test.ts hostile package hung at 4308ms. Studio browser windows-latest and macos-latest on that same run succeeded. Those jobs do not re-run this split."},
+    {"id": "e-design", "kind": "analysis", "subject": "isolate-startup-split-after-579619d", "reference": "wasm-guest-runtime.mjs marks executing before WebAssembly.Module. wasm-isolate.ts uses 15000ms only until that mark, then captured.maxHookMs, and charges only post-mark load time."},
+    {"id": "e-npm", "kind": "source", "subject": "isolate-startup-split-after-579619d", "reference": "npm test exit 0. verify-wasm ok. 315 tests, 0 fail, duration_ms 46927."},
+    {"id": "e-hostile", "kind": "source", "subject": "isolate-startup-split-after-579619d", "reference": "authoring.test.ts refuses malformed and hostile packages passed in 1281ms and still requires Time limit exceeded."},
+    {"id": "e-startup", "kind": "source", "subject": "isolate-startup-split-after-579619d", "reference": "stress.test.ts does not charge worker startup against the composition hook budget. 200ms delay, maxTotalHookMs 50, hookMs stayed under 50."},
+    {"id": "e-studio", "kind": "runtime", "subject": "isolate-startup-split-after-579619d", "reference": "npm run console:studio exit 0 after the split. STUDIO_LAUNCH_MS 318. Moorline berth, buffer tone, save, and 403-before-authorize are in that script."},
+    {"id": "e-studio-parent", "kind": "runtime", "subject": "579619d58c4687b149e90d725efc11b612e1fa5e", "reference": "Foundations run 47469372027 studio browser (windows-latest) and studio browser (macos-latest) succeeded for parent 579619d only."},
+    {"id": "e-parent-push", "kind": "publication", "subject": "579619d58c4687b149e90d725efc11b612e1fa5e", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/579619d58c4687b149e90d725efc11b612e1fa5e origin/main matched this SHA before the startup-split commit."},
+    {"id": "e-evolution", "kind": "publication", "subject": "isolate-startup-split-after-579619d", "reference": "https://github.com/MrWizard94-Compile/Agents-Constitution/commit/aaf6c92305b69909190bfe76c113b0c39fb54e7a skill 7.5.0 TEST-OBSERVE-001. Merged PR 63. Main validation run 47469624145 succeeded. Mirrors verified. This amendment does not govern law_sha f0cfa59."},
+    {"id": "e-audit", "kind": "review", "subject": "isolate-startup-split-after-579619d", "reference": "Self-audit recorded in this file. Goal 003 is partial. The green studio jobs on 579619d do not close the hostile-package failure."}
+  ],
+  "evolution": {"status": "accepted", "evidence": ["e-evolution"]},
+  "self_audit": [
+    "Frozen law for this call is Agents-Constitution f0cfa590719718d307bb9a5a814915021f2cc479, skill 7.4.0, confirmed with check-frozen-load.py.",
+    "Foundations CI on 579619d failed because load used a 15s budget for guest execution. The hostile start loop now stops at maxHookMs.",
+    "npm test passed 315/315 on the split. console:studio passed with STUDIO_LAUNCH_MS 318.",
+    "Windows and macOS studio jobs passed on parent 579619d and were not re-run for this split.",
+    "TEST-OBSERVE-001 is accepted as skill 7.5.0 at aaf6c92305b69909190bfe76c113b0c39fb54e7a and does not govern this call.",
+    "Scene editing, a production renderer, browser resource_read, and Windows/macOS Node JavaScript activation remain open. Goal 003 is partial."
+  ],
+  "remaining": [
+    "Push the startup split and fetch origin/main before treating publication of this candidate as observed.",
+    "Read the new foundations CI run. A green result does not erase run 47469372027; the split is the repair.",
+    "Do not call Goal 003 complete while scene editing, browser resource_read, and cross-platform Node JavaScript activation remain open."
   ]
 }

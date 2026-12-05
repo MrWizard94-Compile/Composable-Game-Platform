@@ -35,4 +35,4 @@ Release keeps the session id until the lease release returns. A missing lease fi
 
 ## Worker startup
 
-`wasm-isolate` gives `load` its own budget, `max(maxHookMs, 15000)`. That time is not added to hook budgets. Later calls still use `maxHookMs`. A green retry is not evidence that a previous timeout was fixed. This split is the fix for the Windows cold-start stop that reported `Time limit exceeded` during worker load.
+`wasm-isolate` waits up to 15 seconds for the worker to mark `executing`. That wait is process startup. It is not added to hook budgets. After the mark, guest instantiation and every later call still use `maxHookMs`, and that time is hook time. A looping start function is stopped by `maxHookMs`. A green retry is not evidence that a previous timeout was fixed.

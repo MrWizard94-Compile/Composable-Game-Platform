@@ -84,7 +84,8 @@ export async function runBrowserWasmCheck(): Promise<void> {
               worker.terminate();
               resolve({ ok: false, text: "timed out", realWorker: worker instanceof Worker });
             }, 5000);
-            worker.onmessage = (event: MessageEvent<{ ok?: boolean; text?: string }>) => {
+            worker.onmessage = (event: MessageEvent<{ ok?: boolean; text?: string; phase?: string }>) => {
+              if (event.data?.phase === "executing") return;
               const text = event.data?.text ?? "";
               if (text === "loaded") {
                 worker.postMessage({ id: 2, op: "hook", hook: 0, json: "{}", maxBytes: 65536 });

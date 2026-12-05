@@ -8,8 +8,9 @@ const textDecode = new TextDecoder();
  * Guest checks and the ABI call loop, shared by the Node worker and the browser worker.
  * The parent is not trusted to have performed them.
  * @param {(id: number, ok: boolean, text: string) => void} reply
+ * @param {(id: number, phase: string) => void} [mark]
  */
-export function createGuestRuntime(reply) {
+export function createGuestRuntime(reply, mark) {
   /** @type {WebAssembly.Instance | null} */
   let instance = null;
   /** @type {WebAssembly.Memory | null} */
@@ -117,6 +118,7 @@ export function createGuestRuntime(reply) {
         const maxBinaryBytes = typeof record.maxBinaryBytes === "number" ? record.maxBinaryBytes : maxBytes;
         const importsResource = assertGuestBinary(bytes, maxBytes, maxBinaryBytes, record.allowLog === true, record.allowResource === true);
         if (importsResource && !resources) throw new Error("Package resources are not available.");
+        if (typeof mark === "function") mark(id, "executing");
         const mod = new WebAssembly.Module(bytes);
         const imports = WebAssembly.Module.imports(mod);
         /** @type {WebAssembly.Imports} */

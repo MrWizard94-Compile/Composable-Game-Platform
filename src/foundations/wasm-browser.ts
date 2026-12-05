@@ -1,6 +1,6 @@
 import { createIsolateBackend, type GuestProcess, type HostBudget, type IsolateBackend, type LogBudget } from "./wasm-isolate.ts";
 
-type WorkerMessage = { id?: number; ok?: boolean; text?: string };
+type WorkerMessage = { id?: number; ok?: boolean; text?: string; phase?: string };
 
 /**
  * Browser isolate. Same session, budgets, binary refusals, and log bounds as `wasm-isolate`.

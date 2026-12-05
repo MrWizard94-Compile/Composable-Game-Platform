@@ -5,7 +5,7 @@ export type { HostBudget, LogBudget, ResourceUsage };
 export { inspectWasm };
 export type WasmBackend = IsolateBackend;
 
-type WorkerMessage = { id?: number; ok?: boolean; text?: string };
+type WorkerMessage = { id?: number; ok?: boolean; text?: string; phase?: string };
 
 /**
  * Isolated WebAssembly backend.

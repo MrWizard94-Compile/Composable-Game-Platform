@@ -11,6 +11,7 @@ import { compose, sessionOf, type ModulePackage } from "./host.ts";
 import { captureSave } from "./save.ts";
 import { counterGuest, shutdownLoopGuest, storeGuest, templateGuest, callLoopGuest, initFaultGuest, missingAbiGuest } from "./wasm-build.ts";
 import { createWasmBackend } from "./wasm-backend.ts";
+import { createIsolateBackend } from "./wasm-isolate.ts";
 import { duneGrowthGuest } from "../modules/org.cgp.dune-growth/guest.ts";
 import { duneWasmBytes } from "../modules/org.cgp.dune-growth/bytes.ts";
 import { packagesFor } from "../modules/registry.ts";
@@ -341,13 +342,44 @@ describe("aggregate budgets", () => {
     assert.equal(backend.openSessions(), 0);
   });
 
-  it("does not charge worker load against the composition hook budget", async () => {
-    const backend = createWasmBackend();
+  it("does not charge worker startup against the composition hook budget", async () => {
+    const listeners = new Set<(message: { id?: number; ok?: boolean; text?: string; phase?: string }) => void>();
+    const backend = createIsolateBackend({
+      id: "wasm-isolate",
+      supportsHeap: true,
+      spawn() {
+        return {
+          postMessage(message) {
+            const id = typeof message.id === "number" ? message.id : -1;
+            setTimeout(() => {
+              for (const listener of listeners) listener({ id, phase: "executing" });
+              const text = message.op === "load" ? "loaded" : JSON.stringify({ ok: true, json: "", logs: [] });
+              for (const listener of listeners) listener({ id, ok: true, text });
+            }, 200);
+          },
+          addMessageListener(listener) {
+            listeners.add(listener);
+          },
+          removeMessageListener(listener) {
+            listeners.delete(listener);
+          },
+          addErrorListener() {},
+          removeErrorListener() {},
+          terminate() {
+            return Promise.resolve();
+          },
+        };
+      },
+    });
+    const started = Date.now();
     const result = await compose([pkg("org.example.meter", storeGuest("{}"))], {
       backend,
       policy: wasmPolicy({ maxTotalHookMs: 50, maxHookMs: 1000 }),
     });
+    const elapsed = Date.now() - started;
     assert.equal(result.runtimeActive, true, messages(result));
+    assert.ok(elapsed >= 200, `startup delay was not observed (${elapsed}ms)`);
+    assert.ok(backend.resourceUsage().hookMs < 50, `startup was charged as hook time (${backend.resourceUsage().hookMs})`);
     await result.shutdown();
     assert.equal(backend.openSessions(), 0);
   });

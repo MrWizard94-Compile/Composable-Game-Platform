@@ -1,4 +1,7 @@
-export function createGuestRuntime(reply: (id: number, ok: boolean, text: string) => void): {
+export function createGuestRuntime(
+  reply: (id: number, ok: boolean, text: string) => void,
+  mark?: (id: number, phase: string) => void,
+): {
   onMessage(message: unknown): void;
 };
 

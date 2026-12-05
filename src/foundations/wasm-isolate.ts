@@ -92,7 +92,7 @@ type IsolateLimits = {
   isolateHeapMb?: number;
 };
 
-type WorkerMessage = { id?: number; ok?: boolean; text?: string };
+type WorkerMessage = { id?: number; ok?: boolean; text?: string; phase?: string };
 
 /** A worker the session can terminate and then wait on. */
 export type GuestProcess = {
@@ -878,8 +878,10 @@ export function createIsolateBackend(options: {
         const worker = guest.worker;
         const id = ++messageSerial;
         const started = Date.now();
+        let hookStarted: number | undefined;
         const answer = new Promise<GuestAnswer>((resolve) => {
           let settled = false;
+          let timer: ReturnType<typeof setTimeout>;
           const finish = (next: GuestAnswer) => {
             if (settled) return;
             settled = true;
@@ -891,15 +893,30 @@ export function createIsolateBackend(options: {
           };
           const cancel = () => finish({ ok: false, error: "This composition has been released." });
           cancelPending.add(cancel);
-          // Worker startup is not hook time. maxHookMs still bounds every call after load.
+          // Time before the worker marks `executing` is process startup, not guest hook time.
+          // A looping start function still hits maxHookMs after that mark.
           const loadOp = message.op === "load";
-          const timeoutMs = loadOp ? Math.max(captured.maxHookMs, 15000) : captured.maxHookMs;
-          const timer = setTimeout(() => {
+          const startupMs = 15_000;
+          const stopForTime = () => {
             void stopGuest(guest);
-            finish({ ok: false, error: "Time limit exceeded. The isolate was stopped." });
-          }, timeoutMs);
+            const duringStartup = loadOp && hookStarted === undefined;
+            finish({
+              ok: false,
+              error: duringStartup
+                ? "Worker startup exceeded the isolate startup budget."
+                : "Time limit exceeded. The isolate was stopped.",
+            });
+          };
+          timer = setTimeout(stopForTime, loadOp ? startupMs : captured.maxHookMs);
           const onMessage = (msg: WorkerMessage) => {
             if (msg.id !== id) return;
+            if (msg.phase === "executing") {
+              if (hookStarted !== undefined) return;
+              hookStarted = Date.now();
+              clearTimeout(timer);
+              timer = setTimeout(stopForTime, captured.maxHookMs);
+              return;
+            }
             if (!msg.ok) {
               finish({ ok: false, error: msg.text || "Guest failed." });
               return;
@@ -930,8 +947,9 @@ export function createIsolateBackend(options: {
           }
         });
         return answer.finally(() => {
-          if (message.op === "load") return;
-          const elapsed = Math.max(0, Date.now() - started);
+          if (message.op === "load" && hookStarted === undefined) return;
+          const origin = hookStarted ?? started;
+          const elapsed = Math.max(0, Date.now() - origin);
           spentMs += elapsed;
           host.hookMs += elapsed;
         });
