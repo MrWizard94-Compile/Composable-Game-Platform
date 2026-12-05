@@ -537,7 +537,14 @@ void app.whenReady().then(async () => {
           throw new Error(message + " work=" + fitted.width + "x" + fitted.height + " frame=" + frameWidth + "x" + frameHeight);
         };
         const wait = (event: "minimize" | "restore" | "maximize" | "unmaximize") => new Promise<void>((resolveEvent, rejectEvent) => {
-          const timer = setTimeout(() => rejectEvent(new Error(event + " event did not arrive")), 5000);
+          const timer = setTimeout(() => {
+            const size = window.getContentSize();
+            rejectEvent(new Error(event + " event did not arrive"
+              + " minimized=" + String(window.isMinimized())
+              + " maximized=" + String(window.isMaximized())
+              + " size=" + size.join("x")
+              + " bounds=" + JSON.stringify(window.getBounds())));
+          }, 5000);
           const done = () => {
             clearTimeout(timer);
             resolveEvent();
@@ -549,6 +556,23 @@ void app.whenReady().then(async () => {
         });
         void (async () => {
           window.setPosition(work.x, work.y);
+          const smallW = Math.min(960, Math.max(320, Math.floor(fitted.width - frameWidth - 48)));
+          const smallH = Math.min(640, Math.max(240, Math.floor(fitted.height - frameHeight - 48)));
+          window.unmaximize();
+          await new Promise<void>((resolveSmall) => {
+            const timer = setTimeout(resolveSmall, 800);
+            const check = () => {
+              const size = round(window.getContentSize());
+              if (size[0] === smallW && size[1] === smallH) {
+                clearTimeout(timer);
+                window.removeListener("resize", check);
+                resolveSmall();
+              }
+            };
+            window.on("resize", check);
+            window.setContentSize(smallW, smallH);
+            check();
+          });
           const minimizeEvent = wait("minimize");
           window.minimize();
           await minimizeEvent;

@@ -166,11 +166,18 @@ try {
   }
   const expectWindowManager = process.platform !== "linux" || process.env.CGP_DESKTOP_WM === "1";
   if (expectWindowManager) {
-    const frame = await app.evaluate(async ({ BrowserWindow }) => {
+    const frame = await app.evaluate(async ({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows()[0];
       if (!win) throw new Error("No desktop window.");
       const wait = (event: "minimize" | "restore" | "maximize" | "unmaximize") => new Promise<void>((resolveEvent, rejectEvent) => {
-        const timer = setTimeout(() => rejectEvent(new Error(event + " event did not arrive")), 5000);
+        const timer = setTimeout(() => {
+          const size = win.getContentSize();
+          rejectEvent(new Error(event + " event did not arrive"
+            + " minimized=" + String(win.isMinimized())
+            + " maximized=" + String(win.isMaximized())
+            + " size=" + size.join("x")
+            + " bounds=" + JSON.stringify(win.getBounds())));
+        }, 5000);
         const done = () => {
           clearTimeout(timer);
           resolveEvent();
@@ -179,6 +186,28 @@ try {
         else if (event === "restore") win.once("restore", done);
         else if (event === "maximize") win.once("maximize", done);
         else win.once("unmaximize", done);
+      });
+      const work = screen.getDisplayMatching(win.getBounds()).workArea;
+      const content = win.getContentSize();
+      const bounds = win.getBounds();
+      const frameWidth = Math.max(0, bounds.width - content[0]);
+      const frameHeight = Math.max(0, bounds.height - content[1]);
+      const smallW = Math.min(960, Math.max(320, Math.floor(work.width - frameWidth - 48)));
+      const smallH = Math.min(640, Math.max(240, Math.floor(work.height - frameHeight - 48)));
+      win.unmaximize();
+      await new Promise<void>((resolveSmall) => {
+        const timer = setTimeout(resolveSmall, 800);
+        const check = () => {
+          const size = win.getContentSize();
+          if (Math.round(size[0]) === smallW && Math.round(size[1]) === smallH) {
+            clearTimeout(timer);
+            win.removeListener("resize", check);
+            resolveSmall();
+          }
+        };
+        win.on("resize", check);
+        win.setContentSize(smallW, smallH);
+        check();
       });
       const minimizedEvent = wait("minimize");
       win.minimize();

@@ -103,14 +103,19 @@ if ((builder.status ?? 1) !== 0) process.exit(builder.status ?? 1);
 const unpacked = resolve(output, "win-unpacked", "resources", "app");
 if (existsSync(unpacked)) {
   const esbuildBinary = process.platform === "win32" ? "esbuild.exe" : "esbuild";
-  const esbuildPackage = process.platform + "-" + process.arch;
+  const esbuildPackage = "node_modules/@esbuild/" + process.platform + "-" + process.arch;
+  const esbuildCandidates = [
+    esbuildPackage + "/bin/" + esbuildBinary,
+    esbuildPackage + "/" + esbuildBinary,
+  ];
+  const esbuildFound = esbuildCandidates.find((relative) => existsSync(resolve(unpacked, relative)));
   const required = [
     "dist/desktop/main.cjs",
     "dist/console/index.html",
     "scripts/serve-console.ts",
     "assets/brand/icon.ico",
     "node_modules/esbuild/package.json",
-    "node_modules/@esbuild/" + esbuildPackage + "/bin/" + esbuildBinary,
+    esbuildFound ?? esbuildCandidates.join(" or "),
   ];
   const missing = required.filter((relative) => !existsSync(resolve(unpacked, relative)));
   if (missing.length > 0) {

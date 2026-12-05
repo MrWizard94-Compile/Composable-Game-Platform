@@ -33,7 +33,7 @@ On Linux without a display it uses `xvfb-run`. If `openbox` is on `PATH`, the ch
 
 Screenshots are written to `dist/desktop-evidence/studio-<platform>.png`. The Foundations workflow uploads that directory. The check deletes only its temporary user-data directory.
 
-The check in this checkout can open the window under Xvfb. Minimize and maximize are not a pass here unless a window manager is actually running. Foundations run `47548734721` failed the desktop job on Linux, Windows, and macOS, and the portable smoke exited 1. Those results stay failures until a later run is green on each job. This is not a Windows installation.
+The check in this checkout can open the window under Xvfb. Minimize and maximize are not a pass here unless a window manager is actually running. Foundations run `47551339691` on `8b1a3fb` passed the Linux and Windows desktop jobs. The macOS job failed because `maximize` did not arrive after the window had already been fitted to a 1024×677 work area. The portable pack failed its own esbuild path check before smoke. Those two results stay open. This is not a Windows installation.
 
 ## Windows package
 
