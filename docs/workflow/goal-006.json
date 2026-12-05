@@ -1,0 +1,92 @@
+{
+  "schema": 2,
+  "publication_mode": "git",
+  "invocation": "CGP goal 006 desktop CI correction after Foundations run 47548734721",
+  "law_sha": "087717b0f06d01fc41cdf01b18490817964e24f2",
+  "scope": "Correct the desktop window and portable smoke failures from Foundations run 47548734721 without dropping assertions. Linux, Windows, macOS, and the portable executable each stay open until that job is green. Installation stays open.",
+  "candidate": "8b1a3fb9e7b24550c9594f8ce1f225068d132137",
+  "claim": "partial",
+  "stages": [
+    {"stage": 1, "status": "done", "reason": "This call froze skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2. No amendment was started.", "evidence": ["e-freeze"]},
+    {"stage": 2, "status": "done", "reason": "origin/main was 3e750293f74824966943fe47642ed874e27102cb. Foundations run 47548734721 on that commit failed the three desktop window jobs and the portable smoke. Browser studio and world jobs on that run had already passed.", "evidence": ["e-base"]},
+    {"stage": 3, "status": "done", "reason": "The Windows failure was a screenshot path under /tmp. The Linux failure was a synchronous isMinimized read before a window manager was ready. The macOS failure was a content height of 645 against a requested 720. The portable executable exited 1 before its smoke record was printed. The server also imported esbuild while starting.", "evidence": ["e-design"]},
+    {"stage": 4, "status": "done", "reason": "Write the screenshot under dist/desktop-evidence. Require Openbox to claim the display before asserting minimize. Fit content to the work area and require 1100 by 720 only when that area can hold it. Keep smoke.json and startup.log when the packaged executable fails, and do not set ok true unless minimize, maximize, size, and shutdown succeed. Do not set CGP_DESKTOP_NO_SANDBOX for that smoke.", "evidence": ["e-design"]},
+    {"stage": 5, "status": "done", "reason": "scripts/check-desktop.ts, apps/desktop/main.ts, scripts/pack-desktop.ts, and scripts/smoke-desktop.ts implement that plan. The pack step checks the unpacked shell, server, icon, and esbuild binary, and refuses an unpacked executable that lacks the CGP version strings and icon bytes.", "evidence": ["e-source"]},
+    {"stage": 6, "status": "done", "reason": "npx tsc -p tsconfig.foundations.json --noEmit exited 0. npm test passed 324 and skipped none. npm run console:world exited 0. npm run desktop:check exited 0 on this Linux checkout.", "evidence": ["e-tests", "e-window"]},
+    {"stage": 7, "status": "done", "reason": "desktop:check reported content 1100 by 720 on a 1280 by 1024 work area and wrote dist/desktop-evidence/studio-linux.png. The frame log was minimized false, maximized false, restored true, because Xvfb had no window manager. That log is not a minimize pass. The three desktop CI jobs and the portable smoke have not been re-run.", "evidence": ["e-window"]},
+    {"stage": 8, "status": "done", "reason": "docs/acceptance.md still marks G005-desktop fail on 3e75029. docs/desktop.md says the corrections are not a pass until each job is green and are not an installation.", "evidence": ["e-matrix"]},
+    {"stage": 9, "status": "done", "reason": "8b1a3fb9e7b24550c9594f8ce1f225068d132137 was pushed to origin/main. CI for that SHA was not observed.", "evidence": ["e-auth", "e-publish"]},
+    {"stage": 10, "status": "done", "reason": "No constitutional amendment was accepted. 7.5.2 governed the call. An amendment would not govern this call.", "evidence": ["e-freeze"]}
+  ],
+  "acceptance": [
+    {"id": "screenshot", "criterion": "The desktop check creates its screenshot directory and does not copy to /tmp.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-window"]},
+    {"id": "content-size", "criterion": "When the work area can hold 1100 by 720, the content size is exactly that. A smaller display must match the fitted size, not an arbitrary one.", "status": "open", "required_evidence": ["runtime"], "evidence": ["e-window"]},
+    {"id": "minimize", "criterion": "With a window manager, minimize, maximize, and restore events leave isMinimized and isMaximized true, then restored.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "portable", "criterion": "CGP-portable.exe writes smoke.json with ok true only after the window behavior and shutdown succeed, and a failed launch still leaves startup.log.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "install", "criterion": "A person installs and removes the unsigned NSIS build without installing Node.", "status": "open", "required_evidence": ["install"], "evidence": []}
+  ],
+  "section0": [
+    {"item": 1, "status": "open", "reason": "The local window check passed its no-window-manager path. Minimize, the three desktop CI jobs, the portable smoke, and installation remain open.", "evidence": []},
+    {"item": 2, "status": "pass", "reason": "Node ran 324 tests. Playwright Electron ran desktop:check. console:world ran the export player.", "evidence": ["e-tests", "e-window"]},
+    {"item": 3, "status": "pass", "reason": "npx tsc -p tsconfig.foundations.json --noEmit exited 0.", "evidence": ["e-tests"]},
+    {"item": 4, "status": "pass", "reason": "desktop:check still drives the menus, the fitted content size, the project switch, and the thrown shutdown hook. Minimize is asserted only after Openbox claims the display.", "evidence": ["e-window"]},
+    {"item": 5, "status": "pass", "reason": "The acceptance matrix keeps the 3e75029 desktop jobs as failures.", "evidence": ["e-matrix"]},
+    {"item": 6, "status": "pass", "reason": "The packaged smoke does not set CGP_DESKTOP_NO_SANDBOX. Browser resource_read and Windows or macOS Node JavaScript activation were not weakened.", "evidence": ["e-design"]},
+    {"item": 7, "status": "na", "reason": "No performance budget was claimed.", "evidence": []},
+    {"item": 8, "status": "pass", "reason": "Node 22 remains the checkout engine. The packaged shell is still unsigned and was not installed.", "evidence": ["e-source"]},
+    {"item": 9, "status": "open", "reason": "8b1a3fb9e7b24550c9594f8ce1f225068d132137 is on origin/main. Its foundations run was not observed.", "evidence": []},
+    {"item": 10, "status": "pass", "reason": "No purchase and no project license change. NOTICES.txt names the MIT packages.", "evidence": ["e-source"]},
+    {"item": 11, "status": "pass", "reason": "No new dependency was added.", "evidence": ["e-source"]},
+    {"item": 12, "status": "na", "reason": "No new invention or license surface.", "evidence": []},
+    {"item": 13, "status": "na", "reason": "One integrator.", "evidence": []},
+    {"item": 14, "status": "pass", "reason": "The record separates the local window check from unobserved CI, from minimize, and from installation.", "evidence": ["e-matrix"]},
+    {"item": 15, "status": "pass", "reason": "Self-audit is in self_audit.", "evidence": ["e-audit"]}
+  ],
+  "evidence": [
+    {"id": "e-freeze", "kind": "source", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "Agents-Constitution HEAD 087717b0f06d01fc41cdf01b18490817964e24f2 is skill 7.5.2. /tmp/const-freeze is that commit."},
+    {"id": "e-base", "kind": "source", "subject": "3e750293f74824966943fe47642ed874e27102cb", "reference": "Foundations run 47548734721 failed jobs 145763244818, 145763244812, 145763244885, and 145763244736. Browser jobs on that run passed."},
+    {"id": "e-design", "kind": "analysis", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "Screenshot path, Openbox readiness, work-area content size, and portable diagnostics are separate checks. Production smoke does not disable the Electron sandbox."},
+    {"id": "e-source", "kind": "source", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "The correction is in scripts/check-desktop.ts, apps/desktop/main.ts, scripts/pack-desktop.ts, and scripts/smoke-desktop.ts."},
+    {"id": "e-window", "kind": "runtime", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "npm run desktop:check exited 0. Content fit was applied 1100 by 720 on work area 1280 by 1024 with frame height 27. Screenshot: dist/desktop-evidence/studio-linux.png. Frame without a window manager: minimized false, maximized false, restored true."},
+    {"id": "e-tests", "kind": "source", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "npm test exited 0. 324 tests passed, 0 failed, 0 skipped. npx tsc -p tsconfig.foundations.json --noEmit exited 0. npm run console:world exited 0."},
+    {"id": "e-matrix", "kind": "review", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "docs/acceptance.md marks G005-desktop fail on 3e75029. docs/desktop.md says the new checks are not a pass until each operating system job and the portable smoke are green."},
+    {"id": "e-auth", "kind": "authorization", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "The desktop correction was authorized for main. No feature branch was opened."},
+    {"id": "e-publish", "kind": "publication", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/8b1a3fb9e7b24550c9594f8ce1f225068d132137"},
+    {"id": "e-audit", "kind": "review", "subject": "8b1a3fb9e7b24550c9594f8ce1f225068d132137", "reference": "Local content size is not the macOS job. A missing window manager is not minimize. The portable executable was not launched here."}
+  ],
+  "evolution": {"status": "unstarted", "evidence": ["e-freeze"]},
+  "publication": {
+    "initial_sha": "3e750293f74824966943fe47642ed874e27102cb",
+    "remote_sha": "8b1a3fb9e7b24550c9594f8ce1f225068d132137",
+    "commit_sha": "8b1a3fb9e7b24550c9594f8ce1f225068d132137",
+    "branch": "main",
+    "commit_url": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/8b1a3fb9e7b24550c9594f8ce1f225068d132137",
+    "changed_files": [
+      ".github/workflows/foundations.yml",
+      "apps/desktop/main.ts",
+      "docs/STATUS.md",
+      "docs/acceptance.md",
+      "docs/desktop.md",
+      "scripts/check-desktop.ts",
+      "scripts/pack-desktop.ts",
+      "scripts/smoke-desktop.ts",
+      "scripts/write-export.ts",
+      "src/packages/package-directory.ts",
+      "src/packages/release-pipeline.ts",
+      "tsconfig.foundations.json"
+    ]
+  },
+  "self_audit": [
+    "Frozen law for this call is skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2.",
+    "8b1a3fb9e7b24550c9594f8ce1f225068d132137 is on origin/main. Its CI was not read.",
+    "desktop:check opened a window at 1100 by 720. Minimize and maximize were not asserted. That is not installation evidence.",
+    "The shutdown observation still uses injected page hooks. It did not hold a live package lease.",
+    "Browser resource_read and Windows or macOS Node JavaScript activation remain refused."
+  ],
+  "remaining": [
+    "Read the Linux, Windows, and macOS desktop jobs and the portable smoke for 8b1a3fb9e7b24550c9594f8ce1f225068d132137. Do not treat one OS as closing another.",
+    "Observe minimize and maximize under a window manager. Do not treat the Xvfb report as that pass.",
+    "Confirm the unpacked Windows executable contains the icon and version metadata, then launch CGP-portable.exe. A generated file is not that evidence.",
+    "Install and remove the NSIS build on a machine. CI smoke is not that observation."
+  ]
+}
