@@ -1,11 +1,11 @@
 # Composable Game Platform
 
-**Project mission:** Domain-neutral composition of independently authored game modules. Lantern Court is the reference game and is not part of Foundations.
+**Project mission:** Domain-neutral composition of independently authored game modules. Lantern Court, Gate Drill, and Moorline are reference compositions and are not part of Foundations. The World view authors a `cgp.scene/1` document without naming those games.
 
 **Canonical Constitution:** https://github.com/MrWizard94-Compile/Agents-Constitution
 
-**Accepted source commit:** f0cfa590719718d307bb9a5a814915021f2cc479
-**Local project law:** `docs/STATUS.md`, `docs/abi.md`, `docs/adr/`, `docs/games/lantern-court.md`, `package.json`
+**Accepted source commit:** aaf6c92305b69909190bfe76c113b0c39fb54e7a
+**Local project law:** `docs/STATUS.md`, `docs/abi.md`, `docs/runtime.md`, `docs/scene.md`, `docs/adr/`, `docs/games/`, `package.json`
 
 Read `SKILL.md`, `AGENTS.md`, `SOP.md`, and the applicability-matrix law files
 from the same verified source commit. Local mirrors are generated and may be

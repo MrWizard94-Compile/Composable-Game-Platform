@@ -23,3 +23,18 @@ export function clockIntervalMs(clock: RuntimeClock): number | undefined {
   if (clock.mode === "manual") return undefined;
   return Math.round(1000 / clock.hz);
 }
+
+/**
+ * How many fixed steps fit in `elapsedMs`. More than `maxSteps` is a stall:
+ * the caller pauses and reports it. Those steps are not marked done.
+ */
+export function takeFixedSteps(elapsedMs: number, hz: number, maxSteps: number): { steps: number; stalled: boolean; consumedMs: number } {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new Error("Elapsed time is invalid.");
+  if (!Number.isSafeInteger(hz) || hz < 1 || hz > 30) throw new Error("Fixed clock hz is out of range.");
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 8) throw new Error("Step limit is out of range.");
+  const interval = 1000 / hz;
+  const raw = Math.floor(elapsedMs / interval);
+  if (raw > maxSteps) return { steps: 0, stalled: true, consumedMs: 0 };
+  return { steps: raw, stalled: false, consumedMs: raw * interval };
+}
+

@@ -1,0 +1,9 @@
+{
+  "profileId": "org.cgp.scene-stage",
+  "name": "Scene stage",
+  "description": "Runtime shell plus the scene player. The scene document is caller-owned.",
+  "modules": [
+    { "moduleId": "org.cgp.runtime-shell", "version": "1.0.0" },
+    { "moduleId": "org.cgp.scene-stage", "version": "1.0.0" }
+  ]
+}

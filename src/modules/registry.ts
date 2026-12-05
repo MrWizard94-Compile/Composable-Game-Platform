@@ -93,8 +93,10 @@ import drillRuntimeManifest from "./org.cgp.drill-runtime/manifest.json" with { 
 import { implementation as drillRuntime } from "./org.cgp.drill-runtime/module.ts";
 import moorLineManifest from "./org.cgp.moor-line/manifest.json" with { type: "json" };
 import { implementation as moorLine } from "./org.cgp.moor-line/module.ts";
+import sceneStageManifest from "./org.cgp.scene-stage/manifest.json" with { type: "json" };
+import { implementation as sceneStage } from "./org.cgp.scene-stage/module.ts";
 
-export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Runtime" | "Moor" | "Faults";
+export type ModuleGroup = "Flora" | "Lighting" | "Signals" | "Queries" | "World" | "Simulation" | "Play" | "Drill" | "Runtime" | "Moor" | "Scene" | "Faults";
 
 export type CatalogEntry = {
   group: ModuleGroup;
@@ -156,6 +158,7 @@ export const CATALOG: readonly CatalogEntry[] = [
   entry("Play", false, playRuntimeManifest, playRuntime),
   entry("Drill", false, drillRuntimeManifest, drillRuntime),
   entry("Moor", false, moorLineManifest, moorLine),
+  entry("Scene", false, sceneStageManifest, sceneStage),
   entry("Faults", false, cycleAlphaManifest),
   entry("Faults", false, cycleBetaManifest),
   entry("Faults", false, initFaultManifest, initFault),

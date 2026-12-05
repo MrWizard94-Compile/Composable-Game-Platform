@@ -143,4 +143,9 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .lantern-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .lantern-readout{display:grid;gap:8px}
 @media (max-width:860px){.lantern-layout{grid-template-columns:1fr}}
+.world-layout{display:grid;grid-template-columns:minmax(280px,460px) minmax(260px,1fr);gap:16px;align-items:start}
+.world-stage,.world-side{display:grid;align-content:start;gap:8px}
+.world-hierarchy,.world-fields{display:flex;flex-wrap:wrap;gap:8px}
+.world-hierarchy .cgp-button[aria-current="true"]{outline:2px solid var(--cgp-cyan,#55D9FF);outline-offset:2px}
+@media (max-width:860px){.world-layout{grid-template-columns:1fr}}
 

@@ -9,6 +9,7 @@ export type FrameCamera = { x: number; y: number; zoom: number };
 export type FrameOp =
   | { kind: "fill"; color: string; layer: number }
   | { kind: "rect"; x: number; y: number; w: number; h: number; fill: string; layer: number; rotation?: number; visible?: boolean }
+  | { kind: "image"; asset: string; x: number; y: number; w: number; h: number; layer: number; rotation?: number; visible?: boolean }
   | { kind: "disc"; x: number; y: number; r: number; fill: string; layer: number; visible?: boolean };
 
 export type Frame = {
@@ -19,6 +20,7 @@ export type Frame = {
 };
 
 const COLOR = /^#[0-9a-fA-F]{6}$/;
+const ASSET = /^[a-z][a-z0-9-]{0,24}$/;
 
 function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -45,6 +47,12 @@ export function frameError(value: unknown): string | undefined {
       if (op.rotation !== undefined && !finite(op.rotation)) return "Frame rotation is invalid.";
       continue;
     }
+    if (op.kind === "image") {
+      if (!ASSET.test(op.asset)) return "Frame image asset is invalid.";
+      if (!finite(op.x) || !finite(op.y) || !finite(op.w) || !finite(op.h) || op.w <= 0 || op.h <= 0) return "Frame image is invalid.";
+      if (op.rotation !== undefined && !finite(op.rotation)) return "Frame rotation is invalid.";
+      continue;
+    }
     if (op.kind === "disc") {
       if (!finite(op.x) || !finite(op.y) || !finite(op.r) || op.r <= 0) return "Frame disc is invalid.";
       if (!COLOR.test(op.fill)) return "Frame disc color is invalid.";
@@ -66,7 +74,7 @@ export function projectFrame(frame: Frame): ProjectedOp[] {
       ...op,
       px: (op.x - frame.camera.x) * zoom,
       py: (op.y - frame.camera.y) * zoom,
-      ...(op.kind === "rect" ? { w: op.w * zoom, h: op.h * zoom } : {}),
+      ...(op.kind === "rect" || op.kind === "image" ? { w: op.w * zoom, h: op.h * zoom } : {}),
       ...(op.kind === "disc" ? { r: op.r * zoom } : {}),
     };
   }).sort((a, b) => a.layer - b.layer);

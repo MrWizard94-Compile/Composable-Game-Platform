@@ -7,11 +7,16 @@ import { createBrowserWasmBackend } from "../../src/foundations/wasm-browser.ts"
 import { CATALOG, moduleIdOf, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
 import { PROFILES } from "../../src/modules/profiles.ts";
 import { advanceSimulation, readSimulation, seedSimulation } from "../../src/modules/sim.ts";
-import { clockIntervalMs, type RuntimeClock } from "../../src/modules/schedule.ts";
+import { clockIntervalMs, takeFixedSteps, type RuntimeClock } from "../../src/modules/schedule.ts";
 import { frameError, type Frame } from "../../src/modules/frame.ts";
 import { paintFrame } from "./frame-view.ts";
+import { renderWorld } from "./world-view.ts";
+import { editScene, historyOf, sceneError, scenePreview, type SceneDocument, type SceneHistory } from "../../src/modules/scene.ts";
+import { afterLaunchFailure } from "../../src/modules/launch-guard.ts";
+import { audibleGain, emptyMix, releaseVoice, setPaused, startVoice, type MixBus } from "../../src/modules/audio-mix.ts";
+import { actionFromGamepad, type GamepadBinding } from "../../src/modules/input-map.ts";
 
-type View = "overview" | "play" | "profiles" | "modules" | "composition" | "catalog" | "store" | "project" | "diagnostics" | "settings";
+type View = "overview" | "play" | "world" | "profiles" | "modules" | "composition" | "catalog" | "store" | "project" | "diagnostics" | "settings";
 type ModuleFilter = "all" | "baseline" | "javascript" | "wasm" | "manifest-only";
 type StoreEntry = { moduleId: string; version: string; runtime: string; packageTreeDigest: string; artifactDigest: string; files: string[] };
 type StagedEntry = { name: string; valid: boolean; moduleId?: string; version?: string; runtime?: string; packageTreeDigest?: string; errors?: string[] };
@@ -76,6 +81,13 @@ let releaseFlight: Promise<void> | undefined;
 let pendingModules: SessionModule[] | undefined;
 let sessionResources: Array<{ moduleId: string; path: string }> = [];
 let lastEntities: Array<{ id: string; x: number; y: number }> | undefined;
+let world: SceneHistory = historyOf();
+let sceneNote = "";
+let sceneLoaded = false;
+let launchScene: SceneDocument | undefined;
+let mix: MixBus = emptyMix();
+let clockLast = 0;
+const sceneImages = new Map<string, CanvasImageSource>();
 const SESSION_KEY = "cgp-session";
 async function apiRequest<T extends { ok?: boolean; error?: string }>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -248,6 +260,7 @@ function icon(name: string): string {
 const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" | "system" }> = [
   { id: "overview", label: "Overview", icon: "home", section: "workspace" },
   { id: "play", label: "Play", icon: "play", section: "workspace" },
+  { id: "world", label: "World", icon: "composition", section: "workspace" },
   { id: "profiles", label: "Profiles", icon: "profiles", section: "workspace" },
   { id: "modules", label: "Modules", icon: "modules", section: "workspace" },
   { id: "composition", label: "Composition", icon: "composition", section: "workspace" },
@@ -260,6 +273,7 @@ const NAV: Array<{ id: View; label: string; icon: string; section: "workspace" |
 const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: string }> = {
   overview: { eyebrow: "Workspace", title: "Platform overview", description: "A live view of the bundled examples, composition state, and host diagnostics." },
   play: { eyebrow: "Workspace", title: "Runtime", description: "The studio calls runtime slots supplied by the composition. It does not select a game by module id." },
+  world: { eyebrow: "Workspace", title: "World", description: "Edit a cgp.scene/1 document. Play uses whichever bundled profile provides org.cgp.scene-stage. The editor does not name a shipped game." },
   profiles: { eyebrow: "Workspace", title: "Composition profiles", description: "Choose an exact set of module versions. Profiles do not upgrade or select versions automatically." },
   modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CGP checkout." },
   composition: { eyebrow: "Workspace", title: "Composition", description: "Resolve a profile through Foundations and inspect its modules, slots, dependencies, and runtime state." },
@@ -407,8 +421,9 @@ function renderPlay() {
   const pad = hasCompass ? '<div class="lantern-pad" role="group" aria-label="Move"><span></span>' + button(runtimeActions.find((item) => item.id === "north")!) + "<span></span>" + button(runtimeActions.find((item) => item.id === "west")!) + button(runtimeActions.find((item) => item.id === "south")!) + button(runtimeActions.find((item) => item.id === "east")!) + "</div>" : "";
   const extras = runtimeActions.filter((item) => !hasCompass || !compass.includes(item.id)).map(button).join("");
   const remap = runtimeActions.length ? '<label class="search-control">Remap action<select data-control="remap-action">' + runtimeActions.map((item) => '<option value="' + esc(item.id) + '">' + esc(item.label) + "</option>").join("") + '</select></label><button class="cgp-button cgp-button--secondary" type="button" data-action="capture-key"' + (locked ? " disabled" : "") + ">" + (captureKey ? "Press a key" : "Capture key") + "</button>" : "";
-  const clockText = clockMode.mode === "manual" ? "Manual clock. The studio does not start a timer. Each action is one caller-driven step." : "Fixed clock at " + clockMode.hz + " Hz. Resume starts it. Pause stops it. Step asks for one action named step.";
+  const clockText = clockMode.mode === "manual" ? "Manual clock. The studio does not start a timer. Each action is one caller-driven step." : "Fixed clock at " + clockMode.hz + " Hz. Resume starts it. A stall pauses instead of dropping steps.";
   const clockButtons = clockMode.mode === "fixed" ? '<button class="cgp-button cgp-button--secondary" type="button" data-action="clock-resume"' + (locked ? " disabled" : "") + '>Resume</button><button class="cgp-button cgp-button--secondary" type="button" data-action="clock-pause">Pause</button><button class="cgp-button cgp-button--secondary" type="button" data-action="clock-step"' + (locked ? " disabled" : "") + ">Step</button>" : "";
+  const gamepadButton = '<button class="cgp-button cgp-button--secondary" type="button" data-action="poll-gamepad"' + (locked ? " disabled" : "") + ">Poll gamepad</button>";
   const assets = runtimeAssets.length ? runtimeAssets.map((item) => {
     const listed = sessionResources.find((resource) => resource.path === item.path);
     const load = storedTrust === "authorized" && listed ? '<button class="cgp-button cgp-button--secondary" type="button" data-action="load-asset" data-module="' + esc(listed.moduleId) + '" data-path="' + esc(item.path) + '">Load</button>' : "";
@@ -416,7 +431,7 @@ function renderPlay() {
   }).join("") : "<li>No runtime assets.</li>";
   const lines = runtimeLines.length ? runtimeLines.map((line) => "<p>" + esc(line) + "</p>").join("") : "";
   const trust = storedTrust === "pending" ? '<div class="status-banner"><div><strong>Trusted development execution</strong><p id="trust-copy">This is not a sandbox. Stored JavaScript runs in this page only after you authorize it. Package bytes are not fetched before that.</p><button class="cgp-button cgp-button--primary" type="button" data-action="authorize-stored" data-session="' + esc(storedSessionId ?? "") + '"' + (busy ? " disabled" : "") + ">Authorize trusted development</button></div></div>" : "";
-  return '<div class="lantern-layout"><div><canvas id="lantern-board" class="lantern-board" width="420" height="420" aria-label="Runtime frame"></canvas>' + pad + '<div class="lantern-actions">' + extras + '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-save"' + (!running || busy || moveBusy ? " disabled" : "") + '>Save</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-restore"' + (!lanternSave || !running || busy || moveBusy ? " disabled" : "") + '>Restore</button><button class="cgp-button cgp-button--secondary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Restart</button><button class="cgp-button cgp-button--secondary" type="button" data-action="shutdown"' + (!canStop ? " disabled" : "") + '>Stop</button></div></div><div class="lantern-readout">' + trust + '<article class="cgp-panel"><div class="panel-heading"><div><h2 id="lantern-phase">' + esc(lanternPhase) + '</h2><p id="lantern-tick">' + esc(lanternTickLabel()) + '</p></div></div><div class="panel-body"><label class="search-control">Bundled profile<select data-control="lantern-profile">' + options + '</select></label><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Launch</button></div>' + remap + '<p id="lantern-note">' + esc(lanternNote) + '</p><p id="lantern-audio">' + esc(lanternAudio) + '</p>' + lines + '<p class="table-secondary" id="play-source">' + (playSource === "stored" ? "Source: stored project" + (storedSessionId ? " · session " + esc(storedSessionId) + " · " + sessionBytes + " bytes" : "") + (storedTrust === "authorized" ? " · trusted development execution" : "") : "Source: bundled catalog") + (saveOnDisk ? " · save on disk" : "") + "</p></div></article><article class=\"cgp-panel\"><div class=\"panel-heading\"><div><h2>Simulation</h2><p id=\"runtime-clock\">" + esc(clockText) + '</p></div></div><div class="panel-body lantern-actions">' + clockButtons + '</div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Assets</h2><p>Names from runtime.assets. Stored bytes load only after authorization.</p></div></div><div class="panel-body"><ul id="runtime-assets">' + assets + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Installed modules</h2><p>Exact modules in this composition</p></div></div><div class="panel-body"><ul>' + modules + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Diagnostics</h2><p>Host messages for the current composition</p></div></div><div class="panel-body">' + diagnosticText + "</div></article></div></div>";
+  return '<div class="lantern-layout"><div><canvas id="lantern-board" class="lantern-board" width="420" height="420" aria-label="Runtime frame"></canvas>' + pad + '<div class="lantern-actions">' + extras + '<button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-save"' + (!running || busy || moveBusy ? " disabled" : "") + '>Save</button><button class="cgp-button cgp-button--secondary" type="button" data-action="lantern-restore"' + (!lanternSave || !running || busy || moveBusy ? " disabled" : "") + '>Restore</button><button class="cgp-button cgp-button--secondary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Restart</button><button class="cgp-button cgp-button--secondary" type="button" data-action="shutdown"' + (!canStop ? " disabled" : "") + '>Stop</button></div></div><div class="lantern-readout">' + trust + '<article class="cgp-panel"><div class="panel-heading"><div><h2 id="lantern-phase">' + esc(lanternPhase) + '</h2><p id="lantern-tick">' + esc(lanternTickLabel()) + '</p></div></div><div class="panel-body"><label class="search-control">Bundled profile<select data-control="lantern-profile">' + options + '</select></label><div class="lantern-actions"><button class="cgp-button cgp-button--primary" type="button" data-action="launch-lantern"' + (busy || moveBusy ? " disabled" : "") + '>Launch</button></div>' + remap + '<p id="lantern-note">' + esc(lanternNote) + '</p><p id="lantern-audio">' + esc(lanternAudio) + '</p>' + lines + '<p class="table-secondary" id="play-source">' + (playSource === "stored" ? "Source: stored project" + (storedSessionId ? " · session " + esc(storedSessionId) + " · " + sessionBytes + " bytes" : "") + (storedTrust === "authorized" ? " · trusted development execution" : "") : "Source: bundled catalog") + (saveOnDisk ? " · save on disk" : "") + "</p></div></article><article class=\"cgp-panel\"><div class=\"panel-heading\"><div><h2>Simulation</h2><p id=\"runtime-clock\">" + esc(clockText) + '</p></div></div><div class="panel-body lantern-actions">' + clockButtons + gamepadButton + '</div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Assets</h2><p>Names from runtime.assets. Stored bytes load only after authorization.</p></div></div><div class="panel-body"><ul id="runtime-assets">' + assets + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Installed modules</h2><p>Exact modules in this composition</p></div></div><div class="panel-body"><ul>' + modules + '</ul></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Diagnostics</h2><p>Host messages for the current composition</p></div></div><div class="panel-body">' + diagnosticText + "</div></article></div></div>";
 }
 function renderView() {
   switch (activeView) {
@@ -424,6 +439,8 @@ function renderView() {
       return renderOverview();
     case "play":
       return renderPlay();
+    case "world":
+      return renderWorld(world, sceneNote);
     case "profiles":
       return renderProfiles();
     case "modules":
@@ -461,7 +478,15 @@ function render() {
   renderShell();
   if (activeView === "play") {
     const canvas = app?.querySelector<HTMLCanvasElement>("#lantern-board");
-    if (canvas) paintFrame(canvas, runtimeFrame);
+    if (canvas) paintFrame(canvas, runtimeFrame, sceneImages);
+  }
+  if (activeView === "world") {
+    const canvas = app?.querySelector<HTMLCanvasElement>("#scene-board");
+    if (canvas) {
+      const missing = paintFrame(canvas, scenePreview(world.current), sceneImages);
+      const note = app?.querySelector("#scene-note");
+      if (missing.length && note) note.textContent = "Missing image " + missing.join(", ") + ".";
+    }
   }
 }
 async function loadDescriptors(): Promise<void> {
@@ -538,6 +563,35 @@ async function refreshRuntime(): Promise<void> {
     }
   }
 }
+function profileHasScene(): boolean {
+  return selectedProfile().profile.modules.some((item) => item.moduleId === "org.cgp.scene-stage");
+}
+async function failLaunch(reason: string): Promise<void> {
+  let shutdown: "ok" | "throw" | "skipped" = "skipped";
+  if (activeComposition?.runtimeActive && !activeComposition.quiesced) {
+    try {
+      await activeComposition.shutdown();
+      shutdown = "ok";
+    } catch (error) {
+      shutdown = "throw";
+      compositionNotes.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  let release: "ok" | "throw" | "skipped" = "skipped";
+  if (shutdown !== "throw" && storedSessionId) {
+    const id = storedSessionId;
+    await releaseStored();
+    release = storedSessionId === id ? "throw" : "ok";
+  }
+  const hold = afterLaunchFailure(reason, shutdown, release);
+  runtimeActions = [];
+  runtimeFrame = undefined;
+  runtimeTerminal = true;
+  releaseFailed = hold.releaseFailed;
+  lanternPhase = "Refused";
+  runtimeTitle = hold.phase === "release-failed" ? "Release failed" : "Refused";
+  lanternNote = hold.note;
+}
 async function bootRuntime(): Promise<void> {
   pauseClock();
   runtimeTerminal = false;
@@ -548,6 +602,7 @@ async function bootRuntime(): Promise<void> {
     lanternNote = activeComposition?.diagnostics.map((item) => item.message).join(" ") || "Composition refused.";
     runtimeTitle = "Refused";
     runtimeActions = [];
+    if (storedSessionId) await failLaunch(lanternNote);
     return;
   }
   if (!slotReady("runtime.seed")) {
@@ -557,10 +612,10 @@ async function bootRuntime(): Promise<void> {
     runtimeActions = [];
     return;
   }
-  const seeded = await callService(activeComposition, "runtime.seed", {});
+  const seedInput = profileHasScene() && launchScene ? { scene: launchScene } : {};
+  const seeded = await callService(activeComposition, "runtime.seed", seedInput);
   if (!seeded.ok) {
-    lanternPhase = "Refused";
-    lanternNote = seeded.reason ?? "Runtime seed failed.";
+    await failLaunch(seeded.reason ?? "Runtime seed failed.");
     return;
   }
   const entities = recordOf(seeded.output)?.entities;
@@ -568,14 +623,12 @@ async function bootRuntime(): Promise<void> {
     for (const entity of entities) {
       const row = recordOf(entity);
       if (!row || typeof row.id !== "string" || typeof row.x !== "number" || typeof row.y !== "number") {
-        lanternPhase = "Refused";
-        lanternNote = "Runtime seed returned an entity the ledger cannot store.";
+        await failLaunch("Runtime seed returned an entity the ledger cannot store.");
         return;
       }
       const planted = await seedSimulation(activeComposition, { id: row.id, x: row.x, y: row.y });
       if (!planted.ok) {
-        lanternPhase = "Refused";
-        lanternNote = planted.reason;
+        await failLaunch(planted.reason);
         return;
       }
     }
@@ -598,11 +651,21 @@ async function soundCue(cue: string | undefined): Promise<void> {
     return;
   }
   const row = recordOf(report.output);
+  const channel = row && typeof row.channel === "string" ? row.channel : "sfx";
+  const sourceGain = row && typeof row.gain === "number" ? row.gain : row && Array.isArray(row.pcm) ? 0.2 : 0.04;
   const Context = window.AudioContext;
+  const started = startVoice(mix, channel);
+  if (!started.accepted) {
+    lanternAudio = mix.channels[channel] ? "Voice cap reached on " + channel + "." : "Mixer has no " + channel + " channel.";
+    return;
+  }
+  mix = started.bus;
+  const heard = audibleGain(mix, channel, Math.min(1, Math.max(0, sourceGain)));
+  const release = () => { mix = releaseVoice(mix, channel); };
   if (row && Array.isArray(row.pcm) && typeof row.sampleRate === "number") {
     const samples = row.pcm.filter((item): item is number => typeof item === "number" && Number.isFinite(item));
-    lanternAudio = "buffer " + row.sampleRate + " Hz";
-    if (!Context || samples.length === 0) return;
+    lanternAudio = "buffer " + row.sampleRate + " Hz · gain " + heard;
+    if (!Context || samples.length === 0 || heard === 0) { release(); return; }
     if (!audioContext) audioContext = new Context();
     if (audioContext.state === "suspended") await audioContext.resume();
     const buffer = audioContext.createBuffer(1, samples.length, row.sampleRate);
@@ -610,28 +673,31 @@ async function soundCue(cue: string | undefined): Promise<void> {
     const source = audioContext.createBufferSource();
     const gain = audioContext.createGain();
     source.buffer = buffer;
-    gain.gain.value = typeof row.gain === "number" ? row.gain : 0.2;
+    gain.gain.value = heard;
     source.connect(gain);
     gain.connect(audioContext.destination);
+    source.onended = release;
     source.start();
     return;
   }
   if (!row || typeof row.hz !== "number" || typeof row.ms !== "number") {
+    release();
     lanternAudio = "Tone module returned an unexpected value.";
     return;
   }
-  lanternAudio = String(row.cue ?? cue) + " · " + row.hz + " Hz · " + row.ms + " ms";
-  if (!Context) return;
+  lanternAudio = String(row.cue ?? cue) + " · " + row.hz + " Hz · " + row.ms + " ms · gain " + heard;
+  if (!Context || heard === 0) { release(); return; }
   if (!audioContext) audioContext = new Context();
   if (audioContext.state === "suspended") await audioContext.resume();
   const oscillator = audioContext.createOscillator();
   const gain = audioContext.createGain();
   oscillator.type = "square";
   oscillator.frequency.value = row.hz;
-  gain.gain.setValueAtTime(0.04, audioContext.currentTime);
+  gain.gain.setValueAtTime(Math.max(heard, 0.0001), audioContext.currentTime);
   gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + row.ms / 1000);
   oscillator.connect(gain);
   gain.connect(audioContext.destination);
+  oscillator.onended = release;
   oscillator.start();
   oscillator.stop(audioContext.currentTime + row.ms / 1000);
 }
@@ -936,6 +1002,162 @@ async function refreshGameSave() {
     }
   
 }
+const SCENE_EDIT: Record<string, string> = {
+  "scene-add": "add",
+  "scene-duplicate": "duplicate",
+  "scene-delete": "delete",
+  "scene-undo": "undo",
+  "scene-redo": "redo",
+  "scene-grid": "grid",
+  "scene-body": "body",
+  "scene-unbody": "unbody",
+  "scene-new": "new",
+  "camera-left": "camera-left",
+  "camera-right": "camera-right",
+  "camera-up": "camera-up",
+  "camera-down": "camera-down",
+  "zoom-in": "zoom-in",
+  "zoom-out": "zoom-out",
+};
+function sceneAction(action: string | undefined, id: string | undefined): boolean {
+  if (!action) return false;
+  if (action === "scene-select") {
+    world = editScene(world, "select", { id });
+    sceneNote = world.current.name;
+    render();
+    return true;
+  }
+  if (action === "scene-use-asset") {
+    try {
+      world = editScene(world, "use-asset", { id });
+      sceneNote = "Asset assigned.";
+    } catch (error) {
+      sceneNote = error instanceof Error ? error.message : String(error);
+    }
+    render();
+    return true;
+  }
+  const edit = SCENE_EDIT[action];
+  if (edit) {
+    try {
+      world = editScene(world, edit);
+      sceneNote = world.current.name;
+    } catch (error) {
+      sceneNote = error instanceof Error ? error.message : String(error);
+    }
+    render();
+    return true;
+  }
+  if (action === "scene-save") { void saveScene(); return true; }
+  if (action === "scene-play") { void playScene(); return true; }
+  return false;
+}
+async function hydrateSceneImages(): Promise<void> {
+  sceneImages.clear();
+  for (const asset of world.current.assets) {
+    if (asset.mime !== "image/png" && asset.mime !== "image/jpeg") continue;
+    const image = new Image();
+    image.src = "data:" + asset.mime + ";base64," + asset.data;
+    try { await image.decode(); sceneImages.set(asset.id, image); } catch { /* paintFrame lists the missing id */ }
+  }
+}
+async function ensureScene(): Promise<void> {
+  if (sceneLoaded) return;
+  sceneLoaded = true;
+  try {
+    const result = await apiRequest<{ ok?: boolean; error?: string; exists?: boolean; scene?: unknown }>("/api/project/scene");
+    if (result.exists && result.scene) {
+      const problem = sceneError(result.scene);
+      if (problem) sceneNote = problem;
+      else {
+        world = historyOf(result.scene as SceneDocument);
+        sceneNote = world.current.name;
+      }
+    }
+  } catch (error) {
+    sceneNote = error instanceof Error ? error.message : String(error);
+  }
+  await hydrateSceneImages();
+  if (activeView === "world") render();
+}
+async function saveScene(): Promise<void> {
+  try {
+    await apiRequest("/api/project/scene", { method: "POST", body: JSON.stringify({ scene: world.current }) });
+    sceneNote = "Scene saved beside the project profile.";
+  } catch (error) {
+    sceneNote = error instanceof Error ? error.message : String(error);
+  }
+  render();
+}
+async function playScene(): Promise<void> {
+  const profile = PROFILES.find((item) => item.profile.modules.some((module) => module.moduleId === "org.cgp.scene-stage"));
+  if (!profile) {
+    sceneNote = "No bundled profile provides org.cgp.scene-stage.";
+    render();
+    return;
+  }
+  selectedProfileId = profile.id;
+  launchScene = JSON.parse(JSON.stringify(world.current)) as SceneDocument;
+  await hydrateSceneImages();
+  activeView = "play";
+  playSource = "bundled";
+  await runComposition(true);
+}
+async function pollGamepad(): Promise<void> {
+  const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+  const pad = [...pads].find((item) => item && item.connected);
+  if (!pad) {
+    lanternNote = "No gamepad is connected in this browser. This button does not claim a physical controller was tested.";
+    render();
+    return;
+  }
+  const binding: GamepadBinding = {
+    buttons: Object.fromEntries(runtimeActions.map((item, index) => [index, item.id])),
+    axes: [
+      { index: 0, negative: "west", positive: "east", deadzone: 0.5 },
+      { index: 1, negative: "north", positive: "south", deadzone: 0.5 },
+    ],
+  };
+  let action: string | undefined;
+  try {
+    action = actionFromGamepad({ buttons: pad.buttons.map((button) => button.pressed), axes: [...pad.axes] }, binding);
+  } catch (error) {
+    lanternNote = error instanceof Error ? error.message : String(error);
+    render();
+    return;
+  }
+  if (!action || !runtimeActions.some((item) => item.id === action)) {
+    lanternNote = "Gamepad is connected. No mapped control is pressed.";
+    render();
+    return;
+  }
+  await actRuntime(action);
+}
+async function importSceneAsset(file: File): Promise<void> {
+  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type || (file.name.endsWith(".json") ? "application/json" : "");
+  const allowed = new Set(["image/png", "image/jpeg", "audio/wav", "application/json"]);
+  if (!allowed.has(mime)) {
+    sceneNote = "Import accepts png, jpeg, wav, or json.";
+    render();
+    return;
+  }
+  if (file.size > 256 * 1024) {
+    sceneNote = "Import is limited to 256 KiB.";
+    render();
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  try {
+    world = editScene(world, "asset", { value: file.name.replace(/[|]/g, "-") + "|" + mime + "|" + btoa(binary) });
+    sceneNote = "Imported " + file.name + ".";
+    await hydrateSceneImages();
+  } catch (error) {
+    sceneNote = error instanceof Error ? error.message : String(error);
+  }
+  render();
+}
 async function stopPlay() {
   pauseClock();
   if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
@@ -999,6 +1221,7 @@ app.addEventListener("click", async (event) => {
       render();
       if (view === "store") void refreshStoreData();
       if (view === "project") void refreshProjectData();
+      if (view === "world") void ensureScene();
     }
     return;
   }
@@ -1032,16 +1255,37 @@ app.addEventListener("click", async (event) => {
   }
   if (actionButton.dataset.action === "clock-pause") {
     pauseClock();
+    mix = setPaused(mix, true);
+    if (audioContext && audioContext.state === "running") void audioContext.suspend();
     render();
   }
   if (actionButton.dataset.action === "clock-resume") {
     if (clockMode.mode === "fixed" && clockTimer === undefined) {
-      const ms = clockIntervalMs(clockMode);
-      if (ms) clockTimer = window.setInterval(() => void actRuntime("step"), ms);
+      mix = setPaused(mix, false);
+      if (audioContext?.state === "suspended") void audioContext.resume();
+      clockLast = performance.now();
+      const hz = clockMode.hz;
+      const ms = clockIntervalMs(clockMode) ?? 100;
+      const pump = async () => {
+        if (clockMode.mode !== "fixed" || moveBusy || clockTimer === undefined) return;
+        const elapsed = performance.now() - clockLast;
+        const taken = takeFixedSteps(elapsed, hz, 4);
+        if (taken.stalled) {
+          pauseClock();
+          lanternNote = "Clock stalled after " + Math.round(elapsed) + " ms. Steps were not dropped. Resume continues from now.";
+          render();
+          return;
+        }
+        clockLast += taken.consumedMs;
+        for (let step = 0; step < taken.steps; step += 1) await actRuntime("step");
+      };
+      clockTimer = window.setInterval(() => void pump(), ms);
     }
     render();
   }
   if (actionButton.dataset.action === "clock-step") await actRuntime("step");
+  if (actionButton.dataset.action === "poll-gamepad") await pollGamepad();
+  if (sceneAction(actionButton.dataset.action, actionButton.dataset.id)) return;
   if (actionButton.dataset.action === "load-asset" && actionButton.dataset.module && actionButton.dataset.path) {
     await loadListedAsset(actionButton.dataset.module, actionButton.dataset.path);
   }
@@ -1109,6 +1353,39 @@ app.addEventListener("change", async (event) => {
   if (target instanceof HTMLInputElement && target.dataset.control === "import-profile" && target.files?.[0]) {
     await importProfile(target.files[0]);
     target.value = "";
+  }
+  if (target instanceof HTMLInputElement && target.dataset.control === "scene-import" && target.files?.[0]) {
+    await importSceneAsset(target.files[0]);
+    target.value = "";
+  }
+  if (target instanceof HTMLSelectElement && target.dataset.control === "scene-parent") {
+    try {
+      world = editScene(world, "parent", { value: target.value || null });
+      sceneNote = "Parent updated.";
+    } catch (error) {
+      sceneNote = error instanceof Error ? error.message : String(error);
+    }
+    render();
+  }
+  const transformField: Record<string, string> = {
+    "scene-x": "x",
+    "scene-y": "y",
+    "scene-rotation": "rotation",
+    "scene-scale-x": "scaleX",
+    "scene-scale-y": "scaleY",
+  };
+  if (target instanceof HTMLInputElement && target.dataset.control && transformField[target.dataset.control]) {
+    const value = Number(target.value);
+    if (!Number.isFinite(value)) sceneNote = "Transform value is not a number.";
+    else {
+      try {
+        world = editScene(world, "transform", { field: transformField[target.dataset.control], value });
+        sceneNote = "Transform updated.";
+      } catch (error) {
+        sceneNote = error instanceof Error ? error.message : String(error);
+      }
+    }
+    render();
   }
 });
 app.addEventListener("input", (event) => {

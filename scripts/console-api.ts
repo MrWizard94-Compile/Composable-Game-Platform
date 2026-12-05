@@ -11,6 +11,7 @@ import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompo
 import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { validateProfile } from "../src/foundations/profile.ts";
 import { isModuleId } from "../src/foundations/manifest.ts";
+import { sceneError } from "../src/modules/scene.ts";
 
 export type ConsoleApiOptions = {
   storeDirectory?: string;
@@ -91,6 +92,9 @@ function raw(response: ServerResponse, body: Uint8Array, type: string): void {
 function savePathFor(profilePath: string): string {
   return profilePath.endsWith(".json") ? profilePath.slice(0, -".json".length) + ".save.json" : profilePath + ".save.json";
 }
+function scenePathFor(profilePath: string): string {
+  return profilePath.endsWith(".json") ? profilePath.slice(0, -".json".length) + ".scene.json" : profilePath + ".scene.json";
+}
 function isSaveDocument(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -154,13 +158,13 @@ function writeLock(path: string, content: string, mode: "create" | "update"): vo
     throw error;
   }
 }
-async function requestBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function requestBody(request: IncomingMessage, limit = BODY_LIMIT): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     length += bytes.byteLength;
-    if (length > BODY_LIMIT) throw new Error("Request JSON exceeds 16 KiB.");
+    if (length > limit) throw new Error(limit === BODY_LIMIT ? "Request JSON exceeds 16 KiB." : "Request JSON exceeds 1 MiB.");
     chunks.push(bytes);
   }
   const parsed = parseStrictJson(new Uint8Array(Buffer.concat(chunks)), "API request");
@@ -283,6 +287,20 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         json(response, 200, { ok: true, exists: true, document: strictFile(path), path });
         return;
       }
+      if (method === "GET" && pathname === "/api/project/scene") {
+        if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+        const path = scenePathFor(config.profilePath);
+        if (within(config.storeDirectory, path)) throw new Error("Scene file must not be stored inside the content store.");
+        if (!existsSync(path)) {
+          json(response, 200, { ok: true, exists: false, scene: null, path });
+          return;
+        }
+        const scene = strictFile(path);
+        const problem = sceneError(scene);
+        if (problem) throw new Error(problem);
+        json(response, 200, { ok: true, exists: true, scene, path });
+        return;
+      }
       if (method === "GET" && pathname === "/api/project/leases") {
         const leases = await listCompositionLeases(config.storeDirectory);
         json(response, 200, {
@@ -364,7 +382,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
       }
       if (method === "POST") {
         requireLocalSameOrigin(request);
-        const body = await requestBody(request);
+        const body = await requestBody(request, pathname === "/api/project/scene" ? 1024 * 1024 : BODY_LIMIT);
         if (pathname === "/api/project/lock") {
           if (body.mode !== "create" && body.mode !== "update") throw new Error("Lockfile mode must be create or update.");
           if (!config.lockPath) throw new Error("Project lockfile path is not configured. Start with --lock <cgp.lock.json>.");
@@ -403,6 +421,17 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           if (!isSaveDocument(body.document)) throw new Error("Game save must be a save document.");
           const mode = existsSync(path) ? "update" : "create";
           writeLock(path, JSON.stringify(body.document, null, 2) + "\n", mode);
+          json(response, 200, { ok: true, mode, path });
+          return;
+        }
+        if (pathname === "/api/project/scene") {
+          if (!config.profilePath) throw new Error("Project profile is not configured. Start with --profile <project.json>.");
+          const path = scenePathFor(config.profilePath);
+          if (within(config.storeDirectory, path)) throw new Error("Scene file must not be stored inside the content store.");
+          const problem = sceneError(body.scene);
+          if (problem) throw new Error(problem);
+          const mode = existsSync(path) ? "update" : "create";
+          writeLock(path, JSON.stringify(body.scene, null, 2) + "\n", mode);
           json(response, 200, { ok: true, mode, path });
           return;
         }

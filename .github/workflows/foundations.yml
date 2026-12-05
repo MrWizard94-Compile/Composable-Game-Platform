@@ -43,8 +43,10 @@ jobs:
         run: npm run console:lantern
       - name: Exercise the stored-project studio
         run: npm run console:studio
+      - name: Author a scene in the world editor
+        run: npm run console:world
       - name: Foundations, browser isolation, composition, package store, and lockfile tests
-        run: node --experimental-strip-types --test src/foundations/semver.test.ts src/foundations/host.test.ts src/foundations/dispatch.test.ts src/foundations/save.test.ts src/foundations/authoring.test.ts src/foundations/profile.test.ts src/foundations/isolation.test.ts src/foundations/wasm-resources.test.ts src/foundations/browser-isolation.test.ts src/foundations/browser-wasm.test.ts src/foundations/stress.test.ts src/packages/package.test.ts src/packages/release-pipeline.test.ts src/packages/local-store.test.ts src/packages/project-lock.test.ts src/packages/activation-snapshot.test.ts src/packages/store-coordination.test.ts src/packages/store-retention.test.ts src/packages/wasm-activation.test.ts src/packages/project-activation.test.ts src/packages/package-resources.test.ts src/modules/composition.test.ts src/modules/sim.test.ts src/modules/play.test.ts src/modules/drill.test.ts src/modules/runtime.test.ts
+        run: node --experimental-strip-types --test src/foundations/semver.test.ts src/foundations/host.test.ts src/foundations/dispatch.test.ts src/foundations/save.test.ts src/foundations/authoring.test.ts src/foundations/profile.test.ts src/foundations/isolation.test.ts src/foundations/wasm-resources.test.ts src/foundations/browser-isolation.test.ts src/foundations/browser-wasm.test.ts src/foundations/stress.test.ts src/packages/package.test.ts src/packages/release-pipeline.test.ts src/packages/local-store.test.ts src/packages/project-lock.test.ts src/packages/activation-snapshot.test.ts src/packages/store-coordination.test.ts src/packages/store-retention.test.ts src/packages/wasm-activation.test.ts src/packages/project-activation.test.ts src/packages/package-resources.test.ts src/modules/composition.test.ts src/modules/sim.test.ts src/modules/play.test.ts src/modules/drill.test.ts src/modules/runtime.test.ts src/modules/authoring.test.ts
 
   studio:
     name: studio browser (${{ matrix.os }})
@@ -69,6 +71,7 @@ jobs:
           npm run console:check
           npm run console:lantern
           npm run console:studio
+          npm run console:world
 
   activation:
     name: activation (${{ matrix.os }})

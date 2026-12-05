@@ -75,3 +75,54 @@ export function stepAabb(bodies: readonly Aabb[], dt: number): AabbStep {
   }
   return { bodies: next, hits };
 }
+
+export type WorldBody = Aabb & {
+  ax?: number;
+  ay?: number;
+  gravity?: boolean;
+  layer?: number;
+  mask?: number;
+};
+
+export type WorldStep = { bodies: WorldBody[]; hits: AabbHit[]; gravityY: number };
+
+function pairCollides(mover: WorldBody, other: WorldBody): boolean {
+  const moverMask = mover.mask ?? 1;
+  const otherLayer = other.layer ?? 1;
+  const otherMask = other.mask ?? 1;
+  const moverLayer = mover.layer ?? 1;
+  return (moverMask & otherLayer) !== 0 && (otherMask & moverLayer) !== 0;
+}
+
+/**
+ * One fixed step. `dt` must be 1. Gravity is pixels per step, not metres.
+ * No rotation and no continuous collision. A stalled caller must not pretend
+ * skipped steps ran.
+ */
+export function stepWorld(bodies: readonly WorldBody[], dt: number, gravityY = 0): WorldStep {
+  const problem = aabbError(bodies);
+  if (problem) throw new Error(problem);
+  if (dt !== 1) throw new Error("This physics step only accepts dt 1.");
+  if (!Number.isFinite(gravityY) || Math.abs(gravityY) > 64) throw new Error("Gravity is out of range.");
+  const next: WorldBody[] = bodies.map((body) => {
+    const copy = { ...body };
+    if (!copy.fixed) {
+      copy.vx += copy.ax ?? 0;
+      copy.vy += (copy.ay ?? 0) + (copy.gravity === false ? 0 : gravityY);
+      copy.x += copy.vx;
+      copy.y += copy.vy;
+    }
+    return copy;
+  });
+  const hits: AabbHit[] = [];
+  for (const mover of next) {
+    if (mover.fixed) continue;
+    for (const other of next) {
+      if (other === mover || !overlaps(mover, other) || !pairCollides(mover, other)) continue;
+      if (other.solid && other.fixed) separate(mover, other);
+      hits.push({ mover: mover.id, other: other.id, trigger: !other.solid });
+    }
+  }
+  return { bodies: next, hits, gravityY };
+}
+

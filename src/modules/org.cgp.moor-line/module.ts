@@ -1,9 +1,10 @@
-import type { ModuleImplementation } from "../../foundations/host.ts";
+import type { LifecycleContext, ModuleImplementation } from "../../foundations/host.ts";
 import chart from "./assets/chart.json" with { type: "json" };
 import { stepAabb, type Aabb } from "../physics-aabb.ts";
 
 type Phase = "underway" | "berthed" | "hulled";
 type Boat = { x: number; y: number; vx: number; vy: number; phase: Phase };
+type MoorState = { boat: Boat };
 
 const DOCK = { x: 150, y: 36, w: 36, h: 20 };
 const ROCK = { x: 16, y: 140, w: 24, h: 24 };
@@ -12,11 +13,15 @@ function fresh(): Boat {
   return { x: 20, y: 40, vx: 0, vy: 0, phase: "underway" };
 }
 
-let boat = fresh();
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
+}
+
+function held(ctx: LifecycleContext): MoorState {
+  const value = ctx.kept();
+  if (!value || typeof value !== "object" || !("boat" in value)) throw new Error("Moorline has no composition state.");
+  return value as MoorState;
 }
 
 function bodies(current: Boat): Aabb[] {
@@ -40,12 +45,24 @@ function winPcm(): number[] {
   return pcm;
 }
 
+function readBoat(saved: unknown): Boat {
+  const row = asRecord(saved);
+  const phase = row?.phase;
+  if (!row || typeof row.x !== "number" || typeof row.y !== "number" || typeof row.vx !== "number" || typeof row.vy !== "number") {
+    throw new Error("Moorline save is not a boat.");
+  }
+  if (phase !== "underway" && phase !== "berthed" && phase !== "hulled") throw new Error("Moorline save is not a boat.");
+  return { x: row.x, y: row.y, vx: row.vx, vy: row.vy, phase };
+}
+
 export const implementation: ModuleImplementation = {
   register(ctx) {
+    const state: MoorState = { boat: fresh() };
+    ctx.keep(state);
     ctx.contribute("runtime.seed", {
       id: "seed",
       payload() {
-        boat = fresh();
+        state.boat = fresh();
         return {};
       },
     });
@@ -65,6 +82,7 @@ export const implementation: ModuleImplementation = {
     ctx.contribute("runtime.act", {
       id: "act",
       payload(input: unknown) {
+        const boat = state.boat;
         const action = asRecord(input)?.action;
         if (boat.phase !== "underway") return { note: phaseLabel(boat.phase), cue: boat.phase === "berthed" ? "win" : "lose" };
         if (action !== "east" && action !== "south") throw new Error("Moorline action is unknown.");
@@ -86,6 +104,7 @@ export const implementation: ModuleImplementation = {
     ctx.contribute("runtime.frame", {
       id: "frame",
       payload() {
+        const boat = state.boat;
         return {
           width: 420,
           height: 240,
@@ -102,6 +121,7 @@ export const implementation: ModuleImplementation = {
     ctx.contribute("runtime.status", {
       id: "status",
       payload() {
+        const boat = state.boat;
         return {
           phase: phaseLabel(boat.phase),
           detail: "x " + Math.round(boat.x) + " · y " + Math.round(boat.y),
@@ -114,9 +134,9 @@ export const implementation: ModuleImplementation = {
       id: "tone",
       payload(input: unknown) {
         const cue = asRecord(input)?.cue;
-        if (cue === "win") return { cue, pcm: winPcm(), sampleRate: 8000, gain: 0.2 };
-        if (cue === "lose") return { cue, hz: 70, ms: 280 };
-        if (cue === "step") return { cue, hz: 196, ms: 50 };
+        if (cue === "win") return { cue, hz: 440, pcm: winPcm(), sampleRate: 8000, gain: 0.2, channel: "sfx" };
+        if (cue === "lose") return { cue, hz: 70, ms: 280, channel: "sfx" };
+        if (cue === "step") return { cue, hz: 196, ms: 50, channel: "sfx" };
         throw new Error("Moorline tone cue is unknown.");
       },
     });
@@ -141,16 +161,11 @@ export const implementation: ModuleImplementation = {
       },
     });
   },
-  exportState() {
+  exportState(ctx) {
+    const boat = held(ctx).boat;
     return { x: boat.x, y: boat.y, vx: boat.vx, vy: boat.vy, phase: boat.phase };
   },
-  importState(_ctx, saved: unknown) {
-    const row = asRecord(saved);
-    const phase = row?.phase;
-    if (!row || typeof row.x !== "number" || typeof row.y !== "number" || typeof row.vx !== "number" || typeof row.vy !== "number") {
-      throw new Error("Moorline save is not a boat.");
-    }
-    if (phase !== "underway" && phase !== "berthed" && phase !== "hulled") throw new Error("Moorline save is not a boat.");
-    boat = { x: row.x, y: row.y, vx: row.vx, vy: row.vy, phase };
+  importState(ctx, saved: unknown) {
+    held(ctx).boat = readBoat(saved);
   },
 };

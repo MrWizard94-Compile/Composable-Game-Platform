@@ -1,0 +1,71 @@
+{
+  "schema": 2,
+  "publication_mode": "git",
+  "invocation": "CGP goal 004 visual authoring studio",
+  "law_sha": "aaf6c92305b69909190bfe76c113b0c39fb54e7a",
+  "scope": "Turn the console into a scene authoring surface and composition-local runtime state without claiming a production engine, a desktop window, browser Wasm resource_read, or Windows/macOS Node JavaScript activation.",
+  "candidate": "goal-004-world-editor-local",
+  "claim": "partial",
+  "stages": [
+    {"stage": 1, "status": "done", "reason": "Frozen law is skill 7.5.0 at aaf6c92305b69909190bfe76c113b0c39fb54e7a. check-frozen-load.py passed. Goal 004 stays partial.", "evidence": ["e-freeze"]},
+    {"stage": 2, "status": "done", "reason": "origin/main and HEAD were 188b519 before this slice. Foundations run 47470370300 and WIT run 47470370301 succeeded. Goal 003 remains partial.", "evidence": ["e-baseline"]},
+    {"stage": 3, "status": "done", "reason": "Scene documents stay outside Foundations. The studio discovers org.cgp.scene-stage by module id. Moorline state uses ctx.keep.", "evidence": ["e-design"]},
+    {"stage": 4, "status": "done", "reason": "Tests cover two Moorline boats, two scene players, undo, stall, gravity, mixer caps, launch hold, and desktop shutdown order.", "evidence": ["e-design"]},
+    {"stage": 5, "status": "done", "reason": "The World view, scene file API, scene player, mixer, and failed-launch plan are wired. Named buttons in the world view call editScene.", "evidence": ["e-tests"]},
+    {"stage": 6, "status": "done", "reason": "npm test passed 321 tests. scripts/check-world.ts exited 0 in Chromium.", "evidence": ["e-tests", "e-world"]},
+    {"stage": 7, "status": "done", "reason": "Browser studio success is not Node activation. The Node Windows cold start was not re-run. A different entry point does not close it.", "evidence": ["e-limits"]},
+    {"stage": 8, "status": "done", "reason": "Section 0 is mixed. Completion is withheld.", "evidence": ["e-tests"]},
+    {"stage": 9, "status": "open", "reason": "The slice is local until origin/main is fetched after the push. The record cannot name its own commit SHA before that commit exists.", "evidence": ["e-baseline"]},
+    {"stage": 10, "status": "done", "reason": "Desktop window, browser resource_read, Node JavaScript activation, wav playback, and a physical gamepad stay open.", "evidence": ["e-limits"]}
+  ],
+  "acceptance": [
+    {"id": "two-moorline", "criterion": "Two simultaneous Moorline compositions keep independent boats across seed, move, save, restore, shutdown, and a new composition.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-tests"]},
+    {"id": "world-edit", "criterion": "Add an object, undo, redo, save beside the profile, play, step, reload, and see the object again.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-world"]},
+    {"id": "clock-stall", "criterion": "takeFixedSteps returns stalled and consumes nothing when elapsed steps exceed the cap.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-tests"]},
+    {"id": "launch-plan", "criterion": "afterLaunchFailure keeps the composition and session when shutdown throws, and keeps the session id when release throws.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-tests"]},
+    {"id": "desktop-window", "criterion": "A Windows window can minimize, maximize, restore, and reopen.", "status": "open", "required_evidence": ["physical"], "evidence": []},
+    {"id": "browser-resource-read", "criterion": "A browser Wasm guest can resource_read its own package.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "node-js-windows", "criterion": "Windows and macOS Node JavaScript activation succeeds.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "physical-gamepad", "criterion": "A physical gamepad was observed.", "status": "open", "required_evidence": ["physical"], "evidence": []}
+  ],
+  "section0": [
+    {"item": 1, "status": "open", "reason": "World editing works for the named scene controls that are wired. Desktop window, wav decode, and production rendering are not done. No fake window buttons were added.", "evidence": []},
+    {"item": 2, "status": "pass", "reason": "Node tests and one Chromium authoring script ran.", "evidence": ["e-tests", "e-world"]},
+    {"item": 3, "status": "open", "reason": "Local tsc reports the pre-existing package-directory BufferSource error under @types/node 22.20.5. The lockfile is 22.16.5, which CI used successfully on 188b519. This slice does not change that file.", "evidence": []},
+    {"item": 4, "status": "pass", "reason": "321 node tests passed and check-world exited 0. Lantern and studio browser scripts were not re-run in this workspace after the slice.", "evidence": ["e-tests", "e-world"]},
+    {"item": 5, "status": "pass", "reason": "docs/scene.md, STATUS.md, runtime.md, and moor-line.md match the slice.", "evidence": ["e-design"]},
+    {"item": 6, "status": "pass", "reason": "Scene files stay outside the content store. Trust and lease rules were not weakened.", "evidence": ["e-design"]},
+    {"item": 7, "status": "na", "reason": "No performance budget was claimed.", "evidence": []},
+    {"item": 8, "status": "pass", "reason": "Node 22 with --experimental-strip-types.", "evidence": ["e-tests"]},
+    {"item": 9, "status": "open", "reason": "Not pushed at the time this record was written.", "evidence": []},
+    {"item": 10, "status": "pass", "reason": "No purchases and no license change.", "evidence": ["e-design"]},
+    {"item": 11, "status": "pass", "reason": "npm test still runs verify-wasm first and it passed.", "evidence": ["e-tests"]},
+    {"item": 12, "status": "na", "reason": "No new dependency.", "evidence": []},
+    {"item": 13, "status": "na", "reason": "One integrator.", "evidence": []},
+    {"item": 14, "status": "pass", "reason": "The record names commands and open gates.", "evidence": ["e-limits"]},
+    {"item": 15, "status": "pass", "reason": "Self-audit is in self_audit.", "evidence": ["e-audit"]}
+  ],
+  "evidence": [
+    {"id": "e-freeze", "kind": "source", "subject": "goal-004-world-editor-local", "reference": "git ls-remote Agents-Constitution HEAD aaf6c92305b69909190bfe76c113b0c39fb54e7a. check-frozen-load.py passed. Loader skill 7.5.0 matched."},
+    {"id": "e-baseline", "kind": "source", "subject": "188b5192cd051dc7af2e98be5daaa9eb80556aba", "reference": "origin/main was 188b519. Foundations run https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/47470370300 succeeded. WIT run 47470370301 succeeded."},
+    {"id": "e-design", "kind": "analysis", "subject": "goal-004-world-editor-local", "reference": "cgp.scene/1 is outside Foundations. Play searches for org.cgp.scene-stage. Failed seed calls afterLaunchFailure."},
+    {"id": "e-tests", "kind": "source", "subject": "goal-004-world-editor-local", "reference": "npm test exit 0. verify-wasm ok. 321 tests, 0 fail."},
+    {"id": "e-world", "kind": "runtime", "subject": "goal-004-world-editor-local", "reference": "node --experimental-strip-types scripts/check-world.ts exit 0. Chromium added an object, undid it, redid it, saved project.scene.json, played, stepped, polled gamepad with no device, reloaded, and read the sprite pixel."},
+    {"id": "e-limits", "kind": "review", "subject": "goal-004-world-editor-local", "reference": "Electron was not installed or launched. No physical gamepad, no browser resource_read, and no Windows Node isolate re-run."},
+    {"id": "e-audit", "kind": "review", "subject": "goal-004-world-editor-local", "reference": "Self-audit recorded here. Goal 004 is partial."},
+    {"id": "e-evolution", "kind": "publication", "subject": "goal-004-world-editor-local", "reference": "https://github.com/MrWizard94-Compile/Agents-Constitution/pull/64 staging dce7da04413738e358db9d7679e265a83a7dce5b. Not merged. It does not govern this call."}
+  ],
+  "evolution": {"status": "in-pr", "evidence": ["e-evolution"]},
+  "self_audit": [
+    "Frozen law for this call is aaf6c92305b69909190bfe76c113b0c39fb54e7a, skill 7.5.0.",
+    "npm test passed 321/321. check-world.ts exited 0 in Chromium.",
+    "Two Moorline compositions and two scene players were independent in node tests.",
+    "Desktop window, browser resource_read, Node JavaScript activation, wav decode, and a physical gamepad were not observed.",
+    "Goal 003 record now cites 188b519 and its CI. Goal 004 is partial. Stage 9 is open until the push is fetched."
+  ],
+  "remaining": [
+    "Push the slice and fetch origin/main before treating publication as observed.",
+    "Read the new foundations CI run. Studio browser success still does not prove the Node worker.",
+    "Do not claim a desktop window, a production engine, or Windows/macOS Node JavaScript activation."
+  ]
+}
