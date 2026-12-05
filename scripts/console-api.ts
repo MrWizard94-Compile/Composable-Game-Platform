@@ -488,7 +488,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             return { moduleId: row.moduleId, version: row.version };
           });
           const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
-          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument });
+          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument }, { overwrite: true });
           json(response, 200, { ok: true, path: dir, entry: "player.mjs" });
           return;
         }
