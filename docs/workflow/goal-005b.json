@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "publication_mode": "git",
+  "invocation": "CGP goal 005 product continuation after the refusal checkpoint",
+  "law_sha": "087717b0f06d01fc41cdf01b18490817964e24f2",
+  "scope": "Replace hardcoded scene-module selection with capability discovery, play imported PCM audio, export a player that runs outside the authoring workspace, and hold package leases until composition shutdown finishes. A native Windows install remains open.",
+  "candidate": "61887e7f46d8f935463370884afd0ea0b18b273b",
+  "claim": "partial",
+  "stages": [
+    {"stage": 1, "status": "done", "reason": "This call froze skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2. The refusal commit remains governed by 7.5.1.", "evidence": ["e-freeze"]},
+    {"stage": 2, "status": "done", "reason": "origin/main and the local checkout were 3e5b6aea14da596cae8b09334d59dc5fd8c2c996. Foundations run 47537994978 and WIT run 47537994952 had succeeded. Open pull requests were zero.", "evidence": ["e-base"]},
+    {"stage": 3, "status": "done", "reason": "Play searched profiles for the module id org.cgp.scene-stage. Shutdown released the session before composition cleanup. Imported wav bytes were stored and not decoded.", "evidence": ["e-design"]},
+    {"stage": 4, "status": "done", "reason": "Discover cgp.scene providers from manifests. Use the open project's pins when they identify one provider. Decode PCM wav into the mixer. Export a bundled player. Run composition shutdown before lease release.", "evidence": ["e-design"]},
+    {"stage": 5, "status": "done", "reason": "Scene stage and scene relay provide cgp.scene 1.0.0. The World view selects by that capability. Export writes player.mjs beside the project.", "evidence": ["e-world"]},
+    {"stage": 6, "status": "done", "reason": "npm test passed 323 tests and skipped none. tsc exited 0. check-world exited 0, including export execution, a wav buffer, and a provider switch.", "evidence": ["e-tests", "e-world"]},
+    {"stage": 7, "status": "done", "reason": "The local world script is not CI. A later green CI job would not close a local failure, and this local pass does not close the missing Windows install.", "evidence": ["e-tests"]},
+    {"stage": 8, "status": "done", "reason": "Capability discovery, PCM playback, and the Node export ran. Native window, Windows installer, untrusted execution, and a full scored game stay open.", "evidence": ["e-matrix"]},
+    {"stage": 9, "status": "done", "reason": "61887e7f46d8f935463370884afd0ea0b18b273b was pushed to origin/main. CI for that SHA was not observed yet.", "evidence": ["e-auth", "e-publish"]},
+    {"stage": 10, "status": "done", "reason": "No constitutional amendment is accepted inside this product commit. 7.5.2 already governed the call.", "evidence": ["e-freeze"]}
+  ],
+  "acceptance": [
+    {"id": "capability", "criterion": "The World editor selects a cgp.scene provider from manifests and the open project, not from a hardcoded module id, and can switch providers.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-world"]},
+    {"id": "wav", "criterion": "An imported 16-bit PCM wav is decoded and the play view reports a mixer buffer.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-world"]},
+    {"id": "export", "criterion": "Export writes a player that Node runs outside the authoring workspace and prints a scene step.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-world"]},
+    {"id": "shutdown", "criterion": "Composition shutdown runs before lease release, and a thrown shutdown does not release the lease.", "status": "pass", "required_evidence": ["source"], "evidence": ["e-tests"]},
+    {"id": "desktop-install", "criterion": "A user can install a native Windows app without installing Node.", "status": "open", "required_evidence": ["install"], "evidence": []},
+    {"id": "full-game", "criterion": "A scored game with failure, reopen, and an independent Windows build is authored only through the UI.", "status": "open", "required_evidence": ["runtime"], "evidence": []}
+  ],
+  "section0": [
+    {"item": 1, "status": "open", "reason": "The slice runs. Named desktop install, untrusted isolation, and a complete scored game are still absent. No inert control was added for them.", "evidence": []},
+    {"item": 2, "status": "pass", "reason": "Node ran 323 tests. Playwright ran check-world, including export and the provider switch.", "evidence": ["e-tests", "e-world"]},
+    {"item": 3, "status": "pass", "reason": "npx tsc -p tsconfig.foundations.json --noEmit exited 0 on the locked toolchain.", "evidence": ["e-tests"]},
+    {"item": 4, "status": "pass", "reason": "check-world clicks the provider select, export, and play controls. It does not assert a control that is not wired.", "evidence": ["e-world"]},
+    {"item": 5, "status": "pass", "reason": "docs/acceptance.md and docs/scene.md match the capability, wav, and export behavior.", "evidence": ["e-matrix"]},
+    {"item": 6, "status": "pass", "reason": "Browser resource_read and Windows or macOS Node JavaScript activation were not weakened. Export does not trust untrusted packages.", "evidence": ["e-design"]},
+    {"item": 7, "status": "na", "reason": "No performance budget was claimed.", "evidence": []},
+    {"item": 8, "status": "pass", "reason": "Node 22 remains the engine. The export note says it is not a Windows installer.", "evidence": ["e-world"]},
+    {"item": 9, "status": "open", "reason": "The commit is on origin/main. The foundations run for 61887e7 was not observed yet.", "evidence": []},
+    {"item": 10, "status": "pass", "reason": "No purchase and no license change.", "evidence": ["e-design"]},
+    {"item": 11, "status": "na", "reason": "No new third-party package bytes.", "evidence": []},
+    {"item": 12, "status": "na", "reason": "No new invention or license surface.", "evidence": []},
+    {"item": 13, "status": "na", "reason": "One integrator.", "evidence": []},
+    {"item": 14, "status": "pass", "reason": "The record separates local check-world from unobserved CI and from the missing installer.", "evidence": ["e-matrix"]},
+    {"item": 15, "status": "pass", "reason": "Self-audit is in self_audit.", "evidence": ["e-audit"]}
+  ],
+  "evidence": [
+    {"id": "e-freeze", "kind": "source", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "Agents-Constitution HEAD 087717b0f06d01fc41cdf01b18490817964e24f2 is skill 7.5.2. /tmp/const-freeze is that commit. The project pointer now names it."},
+    {"id": "e-base", "kind": "source", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "Local and origin/main were 3e5b6aea14da596cae8b09334d59dc5fd8c2c996 before this commit. Foundations https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/47537994978 and WIT https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/47537994952 succeeded."},
+    {"id": "e-design", "kind": "analysis", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "providerChoices matches capability and version, not a module id. A manifest whose id looks like a scene player but provides nothing is ignored. runShutdown stops the composition before release-session."},
+    {"id": "e-world", "kind": "runtime", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "node --experimental-strip-types scripts/check-world.ts exited 0. It saved a scene, exported player.mjs, ran it with cwd outside the console, saw Tick 1, imported click.wav, saw buffer 8000 Hz, and played the other cgp.scene provider."},
+    {"id": "e-tests", "kind": "source", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "npm test exited 0. 323 tests passed, 0 failed, 0 skipped. npx tsc -p tsconfig.foundations.json --noEmit exited 0. authoring.test.ts covers provider discovery, wav decode, and the lease order."},
+    {"id": "e-matrix", "kind": "review", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "docs/acceptance.md marks discovery, wav, and the Node export as local passes with CI still open. Desktop install and the full scored game stay open."},
+    {"id": "e-auth", "kind": "authorization", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "The product slice was authorized for main. No feature branch was opened."},
+    {"id": "e-publish", "kind": "publication", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/61887e7f46d8f935463370884afd0ea0b18b273b"},
+    {"id": "e-audit", "kind": "review", "subject": "61887e7f46d8f935463370884afd0ea0b18b273b", "reference": "The product commit is published. Its CI is not yet evidence. A lifecycle test is not a native install. The Node player is not a Windows installer."}
+  ],
+  "evolution": {"status": "unstarted", "evidence": ["e-freeze"]},
+  "publication": {
+    "initial_sha": "3e5b6aea14da596cae8b09334d59dc5fd8c2c996",
+    "remote_sha": "61887e7f46d8f935463370884afd0ea0b18b273b",
+    "commit_sha": "61887e7f46d8f935463370884afd0ea0b18b273b",
+    "branch": "main",
+    "commit_url": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/61887e7f46d8f935463370884afd0ea0b18b273b",
+    "changed_files": [
+      "AGENTS.md",
+      "apps/console/main.ts",
+      "apps/console/world-view.ts",
+      "apps/desktop/lifecycle.ts",
+      "docs/STATUS.md",
+      "docs/acceptance.md",
+      "docs/runtime.md",
+      "docs/scene.md",
+      "docs/workflow/goal-005.json",
+      "profiles/relay.json",
+      "scripts/check-world.ts",
+      "scripts/console-api.ts",
+      "scripts/write-export.ts",
+      "src/modules/authoring.test.ts",
+      "src/modules/export-player-main.ts",
+      "src/modules/org.cgp.scene-relay/manifest.json",
+      "src/modules/org.cgp.scene-relay/module.ts",
+      "src/modules/org.cgp.scene-stage/manifest.json",
+      "src/modules/org.cgp.scene-stage/module.ts",
+      "src/modules/profiles.ts",
+      "src/modules/provider-select.ts",
+      "src/modules/registry.ts",
+      "src/modules/scene.ts",
+      "src/modules/wav-pcm.ts"
+    ],
+    "open_pull_requests": 0
+  },
+  "self_audit": [
+    "Frozen law for this call is skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2.",
+    "61887e7f46d8f935463370884afd0ea0b18b273b is on origin/main. Its CI was not read.",
+    "check-world exported a player and ran it outside the console. That is not a Windows install.",
+    "The World view no longer searches for a scene module id. Two cgp.scene providers stay separate.",
+    "Browser resource_read and Windows or macOS Node JavaScript activation remain refused."
+  ],
+  "remaining": [
+    "Read the foundations run for 61887e7f46d8f935463370884afd0ea0b18b273b. Do not treat a Windows success as closing another OS.",
+    "A native window and a Windows installer are still open. Do not cite lifecycle.ts as that acceptance."
+  ]
+}
