@@ -13,9 +13,9 @@
     {"stage": 4, "status": "done", "reason": "Add the owned-tree remover, wire it into the player check, bind verified resource bytes before compose, and cover tamper, seed failure, overlapping steps, transitive requirements, and the resource tree with tests. Do not build or launch a Windows player in this call.", "evidence": ["e-design"]},
     {"stage": 5, "status": "done", "reason": "The cleanup helper, the sealed-byte loader, the resource tree, the player lifecycle, and the composition checks are in this commit.", "evidence": ["e-source"]},
     {"stage": 6, "status": "done", "reason": "npm test exited 0 with 356 passed, 0 failed, and 0 skipped. tsc exited 0. player:check opened the window, refused a bad export, froze input at x 16, and exited 0 after deleting the temporary tree.", "evidence": ["e-tests", "e-window"]},
-    {"stage": 7, "status": "done", "reason": "The local window log was player window {\"title\":\"CGP Player\",\"sandbox\":true}. CGP_DESKTOP_NO_SANDBOX was unset. The prior Linux job's EACCES is not claimed fixed on CI. No Windows executable was launched. The studio was not clicked.", "evidence": ["e-review"]},
+    {"stage": 7, "status": "done", "reason": "The local window log was player window {\"title\":\"CGP Player\",\"sandbox\":true}. Foundations run 47640772692 on this commit completed step Open the CGP player window with success. The rest of that run was still in progress. No Windows executable was launched. The studio was not clicked.", "evidence": ["e-review", "e-ci"]},
     {"stage": 8, "status": "done", "reason": "docs/acceptance.md records the failed job 146047436603, the local cleanup and window, the nested resource path, and leaves the studio click, the editor workspace, the remote Linux job, and the Windows game executable open.", "evidence": ["e-matrix"]},
-    {"stage": 9, "status": "done", "reason": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a was pushed to origin/main. No prerelease was created for this commit. The new Foundations run was not finished in this record.", "evidence": ["e-auth", "e-publish"]},
+    {"stage": 9, "status": "done", "reason": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a was pushed to origin/main. No prerelease was created for this commit. The Linux player step on that commit succeeded. The rest of Foundations run 47640772692 was still in progress.", "evidence": ["e-auth", "e-publish", "e-ci"]},
     {"stage": 10, "status": "done", "reason": "No constitutional amendment was accepted. 7.5.2 governed the call. Goal 008 and Goal 008B remain partial.", "evidence": ["e-source"]}
   ],
   "acceptance": [
@@ -24,14 +24,14 @@
     {"id": "nested-resources", "criterion": "A locked export keeps art/sprite.png under packages/<moduleId>/ and the module reads those verified bytes.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-tests"]},
     {"id": "player-lifecycle", "criterion": "One Run builds one composition, a failed seed is not imported, overlapping steps are refused, pause is not an input freeze, and a foreign save is refused.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-tests", "e-window"]},
     {"id": "transitive-composition", "criterion": "Selecting a provider follows a transitive requirement, refuses a cycle, and refuses to drop an extra capability from a multi-capability module.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-tests"]},
-    {"id": "remote-linux-player", "criterion": "A new Foundations Linux player job on this commit deletes the frozen tree and exits 0.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "remote-linux-player", "criterion": "A new Foundations Linux player job on this commit deletes the frozen tree and exits 0.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-ci"]},
     {"id": "studio-click", "criterion": "The graphical studio discovers, locks, and plays a browser-compatible provider that is not in the bundled registry.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
     {"id": "windows-game-exe", "criterion": "A Windows executable runs the exported game without a separately installed Node.js and without opening the editor.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
     {"id": "visual-authoring", "criterion": "The world editor supports hierarchy, transform manipulation, and the rest of the practical authoring workspace.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
     {"id": "full-e2e", "criterion": "An independently authored game is created in the studio and launched as a standalone Windows executable.", "status": "open", "required_evidence": ["runtime"], "evidence": []}
   ],
   "section0": [
-    {"item": 1, "status": "open", "reason": "The local Linux player window and cleanup succeeded. The new remote Linux job was not finished. A Windows game executable was not launched. The studio was not clicked. The editor workspace was not expanded.", "evidence": []},
+    {"item": 1, "status": "open", "reason": "The Linux player step on 17b94f2 succeeded. A Windows game executable was not launched. The studio was not clicked. The editor workspace was not expanded. The rest of Foundations run 47640772692 was still in progress.", "evidence": ["e-ci"]},
     {"item": 2, "status": "pass", "reason": "npm test and tsc ran on this tree with the existing lockfile. Node is 22. @tanstack/react-start is not installed. No dependency was added.", "evidence": ["e-tests"]},
     {"item": 3, "status": "pass", "reason": "npm test reported 356 passed, 0 failed, and 0 skipped. tsc reported no errors. player:check exited 0.", "evidence": ["e-tests", "e-window"]},
     {"item": 4, "status": "pass", "reason": "The window check drove Run, east, click, pause, freeze input, save, restore, restart, gamepad poll, and stop. It also opened a refused export. It is not a Windows pack and not a studio session.", "evidence": ["e-window"]},
@@ -39,7 +39,7 @@
     {"item": 6, "status": "pass", "reason": "The renderer sandbox flag was true. CGP_DESKTOP_NO_SANDBOX was unset. Import happens only after Run and only from the inspected bytes. A changed file is not imported. Trusted-in-process JavaScript is labeled as not a sandbox.", "evidence": ["e-window", "e-tests"]},
     {"item": 7, "status": "na", "reason": "No performance budget was claimed.", "evidence": []},
     {"item": 8, "status": "pass", "reason": "No license change. The desktop pack is still unsigned. This commit did not publish a prerelease.", "evidence": ["e-source"]},
-    {"item": 9, "status": "open", "reason": "The source commit is on origin/main. The Windows package, the new Linux player job, and a prerelease for this commit were not observed.", "evidence": []},
+    {"item": 9, "status": "open", "reason": "The source commit is on origin/main and the Linux player step succeeded. The rest of the Foundations run, the Windows package, and a prerelease for this commit were not observed as complete.", "evidence": ["e-ci"]},
     {"item": 10, "status": "pass", "reason": "No purchase and no license change.", "evidence": ["e-source"]},
     {"item": 11, "status": "pass", "reason": "No dependency was added.", "evidence": ["e-source"]},
     {"item": 12, "status": "na", "reason": "No new invention.", "evidence": []},
@@ -54,10 +54,11 @@
     {"id": "e-source", "kind": "source", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "src/packages/owned-tree.ts, scripts/check-player.ts, src/modules/export-session.ts, scripts/write-export.ts, apps/player/page.ts, apps/player/host.ts, and scripts/console-api.ts."},
     {"id": "e-tests", "kind": "runtime", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "npm test exited 0: 356 passed, 0 failed, 0 skipped. npx tsc -p tsconfig.foundations.json --noEmit exited 0. This was Linux, not a Windows pack."},
     {"id": "e-window", "kind": "runtime", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "npm run player:check exited 0. Log lines: player window {\"title\":\"CGP Player\",\"sandbox\":true} and CGP player window observed. Freeze input left the x 16 status unchanged. CGP_DESKTOP_NO_SANDBOX was unset. Root passed Electron --no-sandbox argv. No gamepad was connected. The tone line was text, not a speaker measurement. Cleanup returned after the window."},
-    {"id": "e-review", "kind": "review", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "The local window does not close the failed Linux CI job. The yard export was prepared by the check, not authored in the studio. No Windows CGP.exe --play launch was observed."},
-    {"id": "e-matrix", "kind": "review", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "docs/acceptance.md records job 146047436603 and the local player check. G008-studio, G008-author, and G008-e2e stay open. Remote Linux confirmation is not marked pass."},
+    {"id": "e-review", "kind": "review", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "The Linux player step success does not close the Windows executable requirement. The yard export was prepared by the check, not authored in the studio. No Windows CGP.exe --play launch was observed."},
+    {"id": "e-matrix", "kind": "review", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "docs/acceptance.md in this commit still says not to claim the Linux job until a later run is observed, because that sentence was written before the job finished. G008-studio, G008-author, and G008-e2e stay open."},
     {"id": "e-auth", "kind": "authorization", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "The director authorized Goal 008B on main, including the cleanup correction and continued product work. No feature branch and no force-push."},
     {"id": "e-publish", "kind": "publication", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a"},
+    {"id": "e-ci", "kind": "runtime", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "Foundations run 47640772692 job 146054413327, step Open the CGP player window, concluded success. That step is npm run player:check and runs only on Linux. The CI log text was not reprinted here. The rest of run 47640772692 was still in progress, including the test job and the Windows portable pack. WIT run 47640772725 on the same SHA was still in progress."},
     {"id": "e-audit", "kind": "review", "subject": "17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a", "reference": "The self-audit lists only commands that were run. Checker exit 0 is not those commands."}
   ],
   "evolution": {"status": "unstarted", "evidence": ["e-freeze"]},
@@ -96,11 +97,12 @@
     "Frozen law is skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2.",
     "Foundations job 146047436603 failed on 4633113 with EACCES while unlinking a frozen shell-stage file. WIT run 47638575751 succeeded on that SHA.",
     "npm test on this tree passed 356 tests and tsc exited 0. player:check opened a Linux Electron window, froze input, and exited 0. No CGP.exe was launched.",
+    "Foundations run 47640772692 job 146054413327 completed Open the CGP player window with success. The rest of that run was still in progress.",
     "The renderer sandbox flag was true and CGP_DESKTOP_NO_SANDBOX was unset. A changed export was refused before its import counter moved.",
-    "Goal 008B is not done. The new Linux CI job, the studio click, the editor workspace, and a Windows game executable remain open."
+    "Goal 008B is not done. The studio click, the editor workspace, a Windows game executable, and the rest of Foundations run 47640772692 remain open."
   ],
   "remaining": [
-    "Read the Foundations run for 17b94f20ab75fb47fc6a4d9e9ab9d86ad8fea38a and do not call the Linux player job passed until that job is success.",
+    "The Linux player step on 17b94f2 succeeded. Do not treat the unfinished Foundations run, or the later record commit, as a full green build.",
     "Launch the packed Windows player with --play after a qualified desktop build. Do not claim that launch until it is observed.",
     "Drive an external browser-compatible provider through the graphical studio, not only through the player window and the Node API.",
     "Advance the world editor only with controls that are actually wired and checked."
