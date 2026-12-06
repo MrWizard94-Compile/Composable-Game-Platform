@@ -88,6 +88,56 @@ test("composition keeps an unrelated pin and restores the profile when the lock 
   assert.equal(existsSync(profilePath), true);
 });
 
+test("composition follows a transitive requirement and will not drop an extra capability", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-compose-next-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = join(root, "store");
+  await registerStagedPackage(await buildShell(root), store);
+  await registerStagedPackage(await stage(root, "mid", plainManifest("org.example.mid", "cgp.mid", [{ capability: "runtime.shell", version: "^1.0.0" }]), "export const implementation = { register() {} };\n"), store);
+  await registerStagedPackage(await stage(root, "leaf", plainManifest("org.example.leaf", "cgp.leaf", [{ capability: "cgp.mid", version: "^1.0.0" }]), "export const implementation = { register() {} };\n"), store);
+  await registerStagedPackage(await stage(root, "both", plainManifest("org.example.both", "cgp.scene", [{ capability: "runtime.shell", version: "^1.0.0" }], ["cgp.marker"]), "export const implementation = { register() {} };\n"), store);
+  await registerStagedPackage(await stage(root, "range-drop", rangeManifest("1.0.0"), rangeSource("one")), store);
+  await registerStagedPackage(await stage(root, "cycle-a", plainManifest("org.example.cyclea", "cgp.a", [{ capability: "cgp.b", version: "^1.0.0" }]), "export const implementation = { register() {} };\n"), store);
+  await registerStagedPackage(await stage(root, "cycle-b", plainManifest("org.example.cycleb", "cgp.b", [{ capability: "cgp.a", version: "^1.0.0" }]), "export const implementation = { register() {} };\n"), store);
+  const profilePath = join(root, "project.json");
+  const lockPath = join(root, "project.cgp.lock.json");
+  const server = createConsoleServer({ storeDirectory: store, profilePath, lockPath });
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
+  t.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
+  const leaf = await request(address.port, "POST", "/api/project/composition", { moduleId: "org.example.leaf", version: "1.0.0" });
+  assert.equal(leaf.status, 200, leaf.text);
+  assert.deepEqual(ids(leaf.text), ["org.cgp.runtime-shell", "org.example.leaf", "org.example.mid"]);
+  const both = await request(address.port, "POST", "/api/project/composition", { moduleId: "org.example.both", version: "1.0.0" });
+  assert.equal(both.status, 200, both.text);
+  const before = readFileSync(profilePath, "utf8");
+  const dropped = await request(address.port, "POST", "/api/project/composition", { moduleId: "org.example.range", version: "1.0.0" });
+  assert.equal(dropped.status, 400, dropped.text);
+  assert.match(dropped.text, /would drop cgp.marker/);
+  assert.equal(readFileSync(profilePath, "utf8"), before);
+  const cycled = await request(address.port, "POST", "/api/project/composition", { moduleId: "org.example.cyclea", version: "1.0.0" });
+  assert.equal(cycled.status, 400, cycled.text);
+  assert.match(cycled.text, /cycle through/);
+  assert.equal(readFileSync(profilePath, "utf8"), before);
+});
+
+function plainManifest(moduleId: string, capability: string, requires: { capability: string; version: string }[], extra: string[] = []): unknown {
+  return {
+    moduleId,
+    name: moduleId,
+    version: "1.0.0",
+    moduleApi: ">=1.0.0 <2.0.0",
+    requires,
+    provides: [capability, ...extra].map((item) => ({ capability: item, version: "1.0.0" })),
+    connectsTo: [],
+    exposesSlots: [],
+    permissions: [],
+    author: "Example",
+    license: "MIT",
+  };
+}
+
 function ids(text: string): string[] {
   return (JSON.parse(text) as { modules: { moduleId: string }[] }).modules.map((item) => item.moduleId);
 }

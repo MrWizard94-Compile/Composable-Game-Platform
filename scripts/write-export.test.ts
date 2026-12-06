@@ -248,6 +248,24 @@ test("a built player runs package bytes through win, fail, and restart", async (
           version: "1.0.0",
           fileName: "org.example.range.mjs",
           source: new TextEncoder().encode(outside),
+          manifestName: "org.example.range.manifest.json",
+          manifest: new TextEncoder().encode(JSON.stringify({
+            moduleId: "org.example.range",
+            name: "Range",
+            version: "1.0.0",
+            moduleApi: ">=1.0.0 <2.0.0",
+            requires: [{ capability: "runtime.shell", version: "^1.0.0", optional: false }],
+            provides: [{ capability: "cgp.scene", version: "1.0.0" }],
+            connectsTo: [
+              { slot: "runtime.seed", contract: "runtime.seed/1" },
+              { slot: "runtime.act", contract: "runtime.act/1" },
+              { slot: "runtime.status", contract: "runtime.status/1" },
+            ],
+            exposesSlots: [],
+            permissions: [],
+            author: "Example",
+            license: "MIT",
+          }) + "\n"),
         },
       ],
       scene: emptyScene("Range"),
@@ -504,7 +522,7 @@ function thaw(directory: string): void {
   }
 }
 
-test("a locked export keeps a flat package resource and refuses a nested one", () => {
+test("a locked export keeps a package resource tree and refuses a path that escapes it", () => {
   const artifact = new Uint8Array([1, 2, 3, 4]);
   const kept = modulesFromProjectSnapshot({
     modules: [{
@@ -523,8 +541,9 @@ test("a locked export keeps a flat package resource and refuses a nested one", (
       ],
     }],
   });
-  assert.equal(kept[0]?.resources?.[0]?.fileName, "org.example.range.authoring.json");
-  assert.throws(() => modulesFromProjectSnapshot({
+  assert.equal(kept[0]?.resources?.[0]?.fileName, "packages/org.example.range/authoring.json");
+  assert.equal(kept[0]?.resources?.[0]?.packagePath, "authoring.json");
+  const nested = modulesFromProjectSnapshot({
     modules: [{
       entry: {
         moduleId: "org.example.range",
@@ -540,7 +559,26 @@ test("a locked export keeps a flat package resource and refuses a nested one", (
         { path: "art/sprite.png", bytes: new Uint8Array([9]) },
       ],
     }],
-  }), /nested package resource/);
+  });
+  assert.equal(nested[0]?.resources?.[0]?.fileName, "packages/org.example.range/art/sprite.png");
+  assert.equal(nested[0]?.resources?.[0]?.packagePath, "art/sprite.png");
+  assert.throws(() => modulesFromProjectSnapshot({
+    modules: [{
+      entry: {
+        moduleId: "org.example.range",
+        version: "1.0.0",
+        artifactDigest: computeArtifactDigest(artifact),
+        runtime: "javascript-esm",
+      },
+      manifest: { provides: [{ capability: "runtime.shell" }] },
+      artifactBytes: artifact,
+      files: [
+        { path: "module.mjs", bytes: artifact },
+        { path: "manifest.json", bytes: new TextEncoder().encode("{}\n") },
+        { path: "../sprite.png", bytes: new Uint8Array([9]) },
+      ],
+    }],
+  }), /will not omit package resource/);
 });
 
 

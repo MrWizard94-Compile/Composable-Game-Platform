@@ -151,37 +151,63 @@ type Pin = { moduleId: string; version: string };
 async function compositionPins(storeDirectory: string, moduleId: string, version: string, current: readonly Pin[]): Promise<Pin[]> {
   const selected = await readStoreManifest(storeDirectory, moduleId, version);
   const selectedCaps = new Set(selected.manifest.provides.map((item) => item.capability));
-  const kept: Pin[] = [];
+  const pins: Pin[] = [];
   for (const pin of current) {
     if (pin.moduleId === moduleId) continue;
     const existing = await readStoreManifest(storeDirectory, pin.moduleId, pin.version);
-    if (existing.manifest.provides.some((item) => selectedCaps.has(item.capability))) continue;
-    kept.push({ moduleId: pin.moduleId, version: pin.version });
+    const overlap = existing.manifest.provides.filter((item) => selectedCaps.has(item.capability)).map((item) => item.capability);
+    if (overlap.length === 0) {
+      pins.push({ moduleId: pin.moduleId, version: pin.version });
+      continue;
+    }
+    const extras = existing.manifest.provides.filter((item) => !selectedCaps.has(item.capability)).map((item) => item.capability);
+    if (extras.length > 0) {
+      throw new Error(
+        "Replacing " + moduleId + "@" + version + " overlaps " + pin.moduleId + "@" + pin.version
+        + " on " + overlap.join(", ") + " and would drop " + extras.join(", ")
+        + ". Keep that module or replace those capabilities explicitly.",
+      );
+    }
   }
-  const pins: Pin[] = [...kept];
-  for (const requirement of selected.manifest.requires) {
-    if (requirement.optional) continue;
-    const satisfied = await pinsProviding(storeDirectory, [...pins, { moduleId, version }], requirement.capability, requirement.version);
-    if (satisfied.length === 1) continue;
-    if (satisfied.length > 1) {
-      throw new Error("Capability " + requirement.capability + " is provided by more than one selected package: " + satisfied.join(", ") + ". The project will not choose one.");
+  const stack: string[] = [];
+  const visit = async (id: string, pinnedVersion: string): Promise<void> => {
+    if (pins.some((item) => item.moduleId === id)) return;
+    if (stack.includes(id)) throw new Error("Capability requirements cycle through " + [...stack, id].join(" -> ") + ".");
+    if (stack.length > 32) throw new Error("Capability requirements are too deep.");
+    stack.push(id);
+    const row = id === moduleId && pinnedVersion === version ? selected : await readStoreManifest(storeDirectory, id, pinnedVersion);
+    for (const requirement of row.manifest.requires) {
+      if (requirement.optional) continue;
+      const satisfied = await pinsProviding(storeDirectory, pins, requirement.capability, requirement.version);
+      if (satisfied.length > 1) {
+        throw new Error("Capability " + requirement.capability + " is provided by more than one selected package: " + satisfied.join(", ") + ". The project will not choose one.");
+      }
+      if (satisfied.length === 1) continue;
+      const self = row.manifest.provides.some((item) => item.capability === requirement.capability && satisfies(item.version, requirement.version));
+      if (self) continue;
+      const matches: Pin[] = [];
+      for (const entry of readLocalCatalog(storeDirectory).entries) {
+        if (requirement.moduleId && entry.moduleId !== requirement.moduleId) continue;
+        const candidate = await readStoreManifest(storeDirectory, entry.moduleId, entry.version);
+        const provided = candidate.manifest.provides.some((item) => item.capability === requirement.capability && satisfies(item.version, requirement.version));
+        if (provided) matches.push({ moduleId: entry.moduleId, version: entry.version });
+      }
+      if (matches.length !== 1) {
+        const listed = matches.map((item) => item.moduleId + "@" + item.version).join(", ") || "none";
+        throw new Error("The project needs exactly one installed package that provides " + requirement.capability + " " + requirement.version + ". Found: " + listed + ".");
+      }
+      const match = matches[0];
+      if (!match) continue;
+      const already = pins.find((item) => item.moduleId === match.moduleId);
+      if (already && already.version !== match.version) {
+        throw new Error("The project already selected " + match.moduleId + "@" + already.version + ", which does not satisfy " + requirement.capability + " " + requirement.version + ".");
+      }
+      await visit(match.moduleId, match.version);
     }
-    const matches: Pin[] = [];
-    for (const entry of readLocalCatalog(storeDirectory).entries) {
-      if (requirement.moduleId && entry.moduleId !== requirement.moduleId) continue;
-      const candidate = await readStoreManifest(storeDirectory, entry.moduleId, entry.version);
-      const provided = candidate.manifest.provides.some((item) => item.capability === requirement.capability && satisfies(item.version, requirement.version));
-      if (provided) matches.push({ moduleId: entry.moduleId, version: entry.version });
-    }
-    if (matches.length !== 1) {
-      const listed = matches.map((item) => item.moduleId + "@" + item.version).join(", ") || "none";
-      throw new Error("The project needs exactly one installed package that provides " + requirement.capability + " " + requirement.version + ". Found: " + listed + ".");
-    }
-    const match = matches[0];
-    if (!match || match.moduleId === moduleId) continue;
-    if (!pins.some((item) => item.moduleId === match.moduleId)) pins.push(match);
-  }
-  pins.push({ moduleId, version });
+    stack.pop();
+    if (!pins.some((item) => item.moduleId === id)) pins.push({ moduleId: id, version: pinnedVersion });
+  };
+  await visit(moduleId, version);
   const claimed = new Map<string, string>();
   for (const pin of pins) {
     const row = pin.moduleId === moduleId && pin.version === version ? selected : await readStoreManifest(storeDirectory, pin.moduleId, pin.version);

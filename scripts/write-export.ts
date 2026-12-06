@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { isModuleId } from "../src/foundations/manifest.ts";
 import { computeArtifactDigest } from "../src/packages/package-format.ts";
 import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
+import { ownedExportPath } from "../src/modules/export-gate.ts";
+import { validatePackagePaths } from "../src/packages/package-format.ts";
 
 export type ExportModule = {
   moduleId: string;
@@ -129,7 +131,7 @@ export async function writeGameExport(
     if (item.fileName) taken.add(item.fileName);
     if (item.manifestName) taken.add(item.manifestName);
     for (const resource of item.resources ?? []) {
-      if (!ownedName(resource.fileName) || taken.has(resource.fileName)) throw new Error("Export resource name is invalid: " + resource.packagePath);
+      if (!ownedExportPath(resource.fileName) || taken.has(resource.fileName)) throw new Error("Export resource name is invalid: " + resource.packagePath);
       if (!(resource.bytes instanceof Uint8Array) || resource.bytes.byteLength < 1 || resource.bytes.byteLength > 2 * 1024 * 1024) {
         throw new Error("Export will not omit package resource " + resource.packagePath + " and its bytes are not usable.");
       }
@@ -175,9 +177,13 @@ export async function writeGameExport(
     const owned = ownedFiles(dest);
     if (!owned) throw new Error("Export destination has no verified integrity record. Refusing to delete it.");
     const present = entriesOf(dest);
-    if (present.some((entry) => entry.kind === "symlink")) throw new Error("Export destination contains a symlink. Refusing to delete it.");
+    assertNoSymlink(dest);
     const foreign = present.filter((entry) => !owned.has(entry.name)).map((entry) => entry.name);
     const staged = entriesOf(stage).map((entry) => entry.name);
+    const stagedFiles = namesIn(stage);
+    if (stagedFiles.some((fileName) => fileName.startsWith("packages/")) && foreign.includes("packages") && ![...owned].some((name) => name.startsWith("packages/"))) {
+      throw new Error("A user directory occupies an export path: packages. Refusing to delete it.");
+    }
     for (const fileName of staged) {
       if (foreign.includes(fileName)) throw new Error("A user file occupies an export path: " + fileName + ". Refusing to delete it.");
     }
@@ -190,16 +196,16 @@ export async function writeGameExport(
       if (classify(from) === "missing") continue;
       journal.ops.push({ op: "backup", name: fileName });
       remember();
-      renameSync(from, join(backup, fileName));
+      moveOwnedFile(from, join(backup, fileName));
       if (options.failpoint === "after-first-backup") throw new Error("Injected export failure after the first backup move.");
     }
     movedAside = true;
     if (options.failpoint === "after-move-aside") throw new Error("Injected export failure after moving the previous export aside.");
     const backed = new Set(journal.ops.filter((item) => item.op === "backup").map((item) => item.name));
-    for (const fileName of staged) {
+    for (const fileName of stagedFiles) {
       journal.ops.push({ op: "publish", name: fileName, replaced: backed.has(fileName) });
       remember();
-      renameSync(join(stage, fileName), join(dest, fileName));
+      moveOwnedFile(join(stage, fileName), join(dest, fileName));
       if (options.failpoint === "after-first-publish") throw new Error("Injected export failure after the first replacement move.");
     }
     journal.committed = true;
@@ -269,7 +275,11 @@ async function buildInto(
   for (const item of spec.modules) {
     if (item.source && item.fileName) writeFileSync(join(directory, item.fileName), item.source);
     if (item.manifest && item.manifestName) writeFileSync(join(directory, item.manifestName), item.manifest);
-    for (const resource of item.resources ?? []) writeFileSync(join(directory, resource.fileName), resource.bytes);
+    for (const resource of item.resources ?? []) {
+      const path = join(directory, resource.fileName);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, resource.bytes);
+    }
   }
   for (const document of spec.documents ?? []) writeFileSync(join(directory, document.name), document.bytes);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -308,9 +318,9 @@ function verifyExport(directory: string): void {
   };
   if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) throw new Error("Export integrity record is invalid.");
   const names = Object.keys(integrity.files);
-  if (names.length < 3 || names.length > 96) throw new Error("Export integrity record is invalid.");
+  if (names.length < 3 || names.length > 256) throw new Error("Export integrity record is invalid.");
   for (const name of names) {
-    if (!ownedName(name)) throw new Error("Export integrity names a file this export does not own.");
+    if (!ownedExportPath(name)) throw new Error("Export integrity names a file this export does not own.");
     const bytes = readFileSync(join(directory, name));
     if (bytes.byteLength < 1) throw new Error("Export file is empty: " + name);
     if (integrity.files[name] !== sha(bytes)) throw new Error("Export file hash does not match: " + name);
@@ -336,7 +346,7 @@ function ownedFiles(directory: string): Set<string> | undefined {
   if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) return undefined;
   const names = Object.keys(integrity.files);
   for (const name of names) {
-    if (!ownedName(name)) return undefined;
+    if (!ownedExportPath(name)) return undefined;
     const path = join(directory, name);
     if (classify(path) !== "file") return undefined;
     if (integrity.files[name] !== sha(readFileSync(path))) return undefined;
@@ -354,11 +364,12 @@ type Journal = {
 };
 
 function resourceName(moduleId: string, packagePath: string): string {
-  if (packagePath.length < 1 || packagePath.includes("/") || packagePath.includes("\\") || packagePath.includes("..")) {
-    throw new Error("Export will not omit nested package resource " + packagePath + " and this format cannot place it.");
+  const problems = validatePackagePaths([packagePath]);
+  if (problems.length > 0 || packagePath.split("/").length > 8) {
+    throw new Error("Export will not omit package resource " + packagePath + " and its path is not a package path.");
   }
-  const fileName = moduleId + "." + packagePath;
-  if (!ownedName(fileName)) throw new Error("Export resource name is invalid: " + packagePath);
+  const fileName = "packages/" + moduleId + "/" + packagePath;
+  if (!ownedExportPath(fileName)) throw new Error("Export resource name is invalid: " + packagePath);
   return fileName;
 }
 
@@ -387,7 +398,7 @@ function rollbackJournal(parent: string, name: string, path: string, dest: strin
     return;
   }
   for (const op of [...journal.ops].reverse()) {
-    if (!op || (op.op !== "backup" && op.op !== "publish") || !ownedName(op.name)) {
+    if (!op || (op.op !== "backup" && op.op !== "publish") || !ownedExportPath(op.name)) {
       throw new Error("Export journal names a file this export does not own.");
     }
     const destFile = join(journal.dest, op.name);
@@ -402,11 +413,11 @@ function rollbackJournal(parent: string, name: string, path: string, dest: strin
         rmSync(destFile, { force: true });
       }
     } else if (classify(backupFile) === "file" && classify(destFile) === "missing") {
-      renameSync(backupFile, destFile);
+      moveOwnedFile(backupFile, destFile);
     }
   }
   if (classify(journal.stage) !== "missing") rmSync(journal.stage, { recursive: true, force: true });
-  if (classify(journal.backup) === "dir" && readdirSync(journal.backup).length > 0) {
+  if (classify(journal.backup) === "dir" && containsFile(journal.backup)) {
     throw new Error("Export rollback could not restore every backed up file.");
   }
   if (classify(journal.backup) !== "missing") rmSync(journal.backup, { recursive: true, force: true });
@@ -450,9 +461,17 @@ function recover(parent: string, name: string, dest: string): void {
     return;
   }
   if (destKind !== "dir") throw new Error("Export destination is not a real directory, and a backup is waiting.");
-  for (const entry of readdirSync(backup)) {
-    const target = join(dest, entry);
-    if (classify(target) === "missing") renameSync(join(backup, entry), target);
+  for (const entry of readdirSync(backup, { withFileTypes: true })) {
+    const source = join(backup, entry.name);
+    const target = join(dest, entry.name);
+    if (entry.isSymbolicLink()) throw new Error("Export backup contains a symlink. Refusing to restore it.");
+    if (entry.isDirectory()) {
+      if (classify(target) === "missing") mkdirSync(target);
+      if (classify(target) !== "dir") throw new Error("Export backup cannot restore " + entry.name + ".");
+      restoreTree(source, target);
+      continue;
+    }
+    if (entry.isFile() && classify(target) === "missing") renameSync(source, target);
   }
   if (ownedFiles(dest)) rmSync(backup, { recursive: true, force: true });
   else throw new Error("Export backup is waiting and the destination integrity does not verify.");
@@ -530,6 +549,61 @@ function entriesOf(directory: string): { name: string; kind: "file" | "dir" | "s
     name: entry.name,
     kind: entry.isSymbolicLink() ? "symlink" : entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "other",
   }));
+}
+
+function namesIn(directory: string): string[] {
+  const found: string[] = [];
+  const walk = (current: string, rel: string, depth: number): void => {
+    if (depth > 12) throw new Error("Export tree is too deep.");
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const next = rel ? rel + "/" + entry.name : entry.name;
+      if (entry.isSymbolicLink()) throw new Error("Export tree contains a symlink: " + next);
+      if (entry.isDirectory()) {
+        walk(join(current, entry.name), next, depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) throw new Error("Export tree contains a special file: " + next);
+      found.push(next);
+    }
+  };
+  walk(directory, "", 0);
+  return found;
+}
+
+function moveOwnedFile(from: string, to: string): void {
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(from, to);
+}
+
+function assertNoSymlink(directory: string, depth = 0): void {
+  if (depth > 12) throw new Error("Export tree is too deep.");
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) throw new Error("Export destination contains a symlink. Refusing to delete it.");
+    if (entry.isDirectory()) assertNoSymlink(join(directory, entry.name), depth + 1);
+  }
+}
+
+function containsFile(directory: string): boolean {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || entry.isFile()) return true;
+    if (entry.isDirectory() && containsFile(join(directory, entry.name))) return true;
+  }
+  return false;
+}
+
+function restoreTree(from: string, to: string): void {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = join(from, entry.name);
+    const target = join(to, entry.name);
+    if (entry.isSymbolicLink()) throw new Error("Export backup contains a symlink. Refusing to restore it.");
+    if (entry.isDirectory()) {
+      if (classify(target) === "missing") mkdirSync(target);
+      if (classify(target) !== "dir") throw new Error("Export backup cannot restore " + entry.name + ".");
+      restoreTree(source, target);
+      continue;
+    }
+    if (entry.isFile() && classify(target) === "missing") renameSync(source, target);
+  }
 }
 
 function classify(path: string): "missing" | "symlink" | "dir" | "file" | "other" {

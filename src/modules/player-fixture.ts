@@ -3,7 +3,7 @@
  * It is not in the bundled registry and it does not import Node.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { emptyScene } from "./scene.ts";
 
@@ -13,6 +13,7 @@ export const YARD_SOURCE = `
 const stage = { tick: 0, x: 0, failed: false, clicks: 0 };
 export const implementation = {
   register(ctx) {
+    globalThis.__cgpYardRegisters = (globalThis.__cgpYardRegisters ?? 0) + 1;
     ctx.keep(stage);
     ctx.contribute("runtime.seed", { id: "seed", payload() {
       stage.tick = 0; stage.x = 0; stage.failed = false; stage.clicks = 0; return {};
@@ -39,8 +40,15 @@ export const implementation = {
       return {};
     } });
     ctx.contribute("runtime.status", { id: "status", payload() {
-      const outcome = stage.failed ? " Fail" : stage.x >= 32 ? " Win" : "";
-      return { phase: "Yard", detail: "Tick " + stage.tick + " x " + stage.x + " clicks " + stage.clicks + outcome, terminal: false };
+      const outcome = stage.failed ? "failure" : stage.x >= 32 ? "success" : "continue";
+      const label = outcome === "failure" ? " Fail" : outcome === "success" ? " Win" : "";
+      return {
+        phase: "Yard",
+        detail: "Tick " + stage.tick + " x " + stage.x + " clicks " + stage.clicks + label,
+        outcome,
+        cue: outcome === "continue" ? "step" : "hit",
+        terminal: outcome !== "continue",
+      };
     } });
     ctx.contribute("runtime.frame", { id: "frame", payload() {
       return {
@@ -139,23 +147,26 @@ export function writeYardExport(root: string, shell?: ShellBytes): void {
 /** Hashes the regular files already in the export. It does not import them. */
 export function sealExport(root: string): void {
   const files: Record<string, string> = {};
-  const add = (rel: string) => {
+  const add = (rel: string): void => {
     const full = join(root, rel);
-    const info = statSync(full);
+    const info = lstatSync(full);
     if (info.isSymbolicLink() || !info.isFile()) throw new Error("Export seal expected a regular file: " + rel);
     files[rel] = createHash("sha256").update(readFileSync(full)).digest("hex");
   };
-  for (const name of readdirSync(root)) {
-    if (name === "export-integrity.json" || name === "modules") continue;
-    add(name);
-  }
-  const nested = join(root, "modules");
-  try {
-    if (statSync(nested).isDirectory()) {
-      for (const name of readdirSync(nested)) add("modules/" + name);
+  const walk = (rel: string, depth: number): void => {
+    if (depth > 8) throw new Error("Export seal tree is too deep.");
+    const info = lstatSync(join(root, rel));
+    if (info.isSymbolicLink()) throw new Error("Export seal expected a regular file: " + rel);
+    if (info.isDirectory()) {
+      for (const name of readdirSync(join(root, rel))) walk(rel ? rel + "/" + name : name, depth + 1);
+      return;
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (rel === "export-integrity.json") return;
+    add(rel);
+  };
+  for (const name of readdirSync(root)) {
+    if (name === "export-integrity.json") continue;
+    walk(name, 0);
   }
   writeFileSync(join(root, "export-integrity.json"), JSON.stringify({
     format: "cgp.export-integrity/1",

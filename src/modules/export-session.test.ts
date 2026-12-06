@@ -53,13 +53,14 @@ test("a file-backed export plays an outside module through win, fail, and restar
   try {
     mkdirSync(join(root, "modules"));
     writeFileSync(join(root, "modules/range.mjs"), embedded);
+    writeFileSync(join(root, "modules/range.manifest.json"), JSON.stringify(manifest) + "\n");
     writeFileSync(join(root, "scene.json"), JSON.stringify(emptyScene("Range")) + "\n");
     writeFileSync(join(root, "cgp-export.json"), JSON.stringify({
       format: "cgp.export/1",
       name: "Range",
       modules: [
         { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
-        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs" },
+        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs", manifest: "modules/range.manifest.json" },
       ],
       actions: ["step", "east", "fail", "restart", "step"],
     }) + "\n");
@@ -130,6 +131,59 @@ test("a package executable keeps its manifest in a separate file", async () => {
     await assert.rejects(() => runExportSession(root), /hash does not match/);
     sealExport(root);
     await assert.rejects(() => runExportSession(root), /Package executables do not embed one/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a changed export is refused before import, and a nested resource is the verified bytes", async () => {
+  const side = globalThis as { __cgpImportSideEffect?: number; __cgpSprite?: number };
+  const root = mkdtempSync(join(tmpdir(), "cgp-play-"));
+  try {
+    mkdirSync(join(root, "modules"));
+    mkdirSync(join(root, "packages/org.example.range/art"), { recursive: true });
+    const source = `
+globalThis.__cgpImportSideEffect = (globalThis.__cgpImportSideEffect ?? 0) + 1;
+let sprite = 0;
+export const implementation = {
+  openResources(resources) {
+    sprite = resources.read("art/sprite.png")[0];
+    globalThis.__cgpSprite = sprite;
+  },
+  register(ctx) {
+    ctx.contribute("runtime.seed", { id: "seed", payload() { return {}; } });
+    ctx.contribute("runtime.act", { id: "act", payload() { return {}; } });
+    ctx.contribute("runtime.status", { id: "status", payload() { return { phase: "Range", detail: "sprite " + sprite, terminal: false }; } });
+  }
+};
+`;
+    writeFileSync(join(root, "modules/range.mjs"), source);
+    writeFileSync(join(root, "modules/range.manifest.json"), JSON.stringify(manifest) + "\n");
+    writeFileSync(join(root, "packages/org.example.range/art/sprite.png"), new Uint8Array([9]));
+    writeFileSync(join(root, "scene.json"), JSON.stringify(emptyScene("Range")) + "\n");
+    writeFileSync(join(root, "cgp-export.json"), JSON.stringify({
+      format: "cgp.export/1",
+      name: "Range",
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs", manifest: "modules/range.manifest.json" },
+      ],
+      resources: [{ moduleId: "org.example.range", path: "art/sprite.png", file: "packages/org.example.range/art/sprite.png" }],
+      actions: ["step"],
+    }) + "\n");
+    sealExport(root);
+    side.__cgpImportSideEffect = 0;
+    const { inspectExport } = await import("./export-gate.ts");
+    const { loadExportPackages } = await import("./export-session.ts");
+    const inspected = inspectExport(root);
+    writeFileSync(join(root, "modules/range.mjs"), source + "\n");
+    await assert.rejects(() => loadExportPackages(inspected), /not imported/);
+    assert.equal(side.__cgpImportSideEffect, 0);
+    writeFileSync(join(root, "modules/range.mjs"), source);
+    sealExport(root);
+    const row = JSON.parse(await runExportSession(root)) as { detail: string };
+    assert.match(row.detail, /sprite 9/);
+    assert.equal(side.__cgpSprite, 9);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

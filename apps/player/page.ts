@@ -7,7 +7,7 @@ import { paintFrame } from "../console/frame-view.ts";
 import { actionFromGamepad } from "../../src/modules/input-map.ts";
 
 type Binding = { actions?: { id?: string }[]; keys?: Record<string, string>; devices?: string[] };
-type Status = { detail?: string; phase?: string; error?: string; ok?: boolean };
+type Status = { detail?: string; phase?: string; error?: string; ok?: boolean; outcome?: string; cue?: string };
 type Summary = { ok?: boolean; name?: string; imported?: boolean; note?: string; error?: string; modules?: { moduleId: string }[] };
 
 declare global {
@@ -41,9 +41,13 @@ const restartButton = document.querySelector<HTMLButtonElement>("#restart");
 const saveButton = document.querySelector<HTMLButtonElement>("#save");
 const restoreButton = document.querySelector<HTMLButtonElement>("#restore");
 const stopButton = document.querySelector<HTMLButtonElement>("#stop");
+const freezeButton = document.querySelector<HTMLButtonElement>("#freeze");
+const stepButton = document.querySelector<HTMLButtonElement>("#step");
 
 let bindings: Binding = {};
 let running = false;
+let simulationPaused = false;
+let inputFrozen = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 let audioContext: AudioContext | undefined;
 
@@ -112,17 +116,21 @@ async function playCue(cue: string): Promise<void> {
   audio.textContent = "tone " + tone.hz + " Hz";
 }
 
-async function act(action: string): Promise<void> {
+async function act(action: string, manual = false): Promise<void> {
   const bridge = window.cgpPlayer;
   if (!bridge || !running) return;
+  if (inputFrozen && !manual) return;
   const row = await bridge.act(action);
   if (row.error) {
+    if (row.error === "The player is still stepping.") return;
     say(row.error);
     return;
   }
   say((row.phase ? row.phase + " · " : "") + (row.detail ?? ""));
   paint(await bridge.frame());
-  await playCue(row.detail?.includes("Win") || row.detail?.includes("Fail") ? "hit" : "step");
+  if (simulationPaused) return;
+  const cue = typeof row.cue === "string" ? row.cue : row.outcome === "success" || row.outcome === "failure" ? "hit" : "step";
+  await playCue(cue);
 }
 
 function stopClock(): void {
@@ -148,6 +156,9 @@ runButton?.addEventListener("click", async () => {
     return;
   }
   running = true;
+  simulationPaused = false;
+  inputFrozen = false;
+  if (freezeButton) freezeButton.setAttribute("aria-pressed", "false");
   bindings = await bridge.bindings();
   const clock = await bridge.clock();
   if (trust) trust.textContent = opened.note ?? "Trusted in-process JavaScript. This is not a sandbox.";
@@ -158,6 +169,7 @@ runButton?.addEventListener("click", async () => {
 });
 
 pauseButton?.addEventListener("click", () => {
+  simulationPaused = true;
   stopClock();
   void audioContext?.suspend();
   say((status?.textContent ?? "") + " · paused");
@@ -166,9 +178,19 @@ pauseButton?.addEventListener("click", () => {
 resumeButton?.addEventListener("click", async () => {
   const bridge = window.cgpPlayer;
   if (!bridge || !running) return;
+  simulationPaused = false;
   await audioContext?.resume();
   const clock = await bridge.clock();
   startClock(clock);
+});
+
+freezeButton?.addEventListener("click", () => {
+  inputFrozen = !inputFrozen;
+  freezeButton.setAttribute("aria-pressed", inputFrozen ? "true" : "false");
+});
+
+stepButton?.addEventListener("click", () => {
+  void act("step", true);
 });
 
 restartButton?.addEventListener("click", async () => {
@@ -180,6 +202,7 @@ restartButton?.addEventListener("click", async () => {
     say(result.error);
     return;
   }
+  simulationPaused = false;
   await refresh();
   const clock = await bridge.clock();
   startClock(clock);
@@ -204,6 +227,8 @@ stopButton?.addEventListener("click", async () => {
   const bridge = window.cgpPlayer;
   stopClock();
   running = false;
+  simulationPaused = false;
+  inputFrozen = false;
   await audioContext?.close();
   audioContext = undefined;
   if (bridge) await bridge.shutdown();

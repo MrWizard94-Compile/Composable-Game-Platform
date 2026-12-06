@@ -3,9 +3,9 @@
  * The renderer is sandboxed. Package code stays in this process until Run.
  */
 import { app, BrowserWindow, ipcMain } from "electron";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { createPlayerSession, type PlayerSession } from "../../src/modules/player-session.ts";
+import { createPlayerSession, publishPlayerSave, type PlayerSession } from "../../src/modules/player-session.ts";
 
 type Bridge = {
   session?: PlayerSession;
@@ -42,8 +42,21 @@ export async function openPlayerWindow(exportDir: string, assetDir: string): Pro
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   registerBridge(bridge, exportDir);
+  let closing = false;
+  window.on("close", (event) => {
+    if (closing) return;
+    event.preventDefault();
+    closing = true;
+    void (async () => {
+      try {
+        await bridge.session?.shutdown();
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : error);
+      }
+      window.destroy();
+    })();
+  });
   window.on("closed", () => {
-    void bridge.session?.shutdown();
     if (BrowserWindow.getAllWindows().length === 0) app.quit();
   });
   await window.loadFile(join(assetDir, "index.html"));
@@ -91,7 +104,7 @@ function registerBridge(bridge: Bridge, exportDir: string): void {
     const saved = await session().save();
     if (saved.ok && saved.document) {
       bridge.saveText = JSON.stringify(saved.document);
-      writeFileSync(savePath(exportDir), bridge.saveText + "\n");
+      publishPlayerSave(savePath(exportDir), bridge.saveText + "\n");
     }
     return { ok: saved.ok, note: saved.note };
   }));

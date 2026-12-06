@@ -233,8 +233,8 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   assert.equal(exportSpec.modules.every((item) => typeof item.file === "string" && item.role === undefined), true);
   assert.equal(existsSync(join(exportDir, "cgp.lock.json")), true);
   assert.equal(existsSync(join(exportDir, "org.cgp.runtime-shell.manifest.json")), true);
-  assert.equal(existsSync(join(exportDir, "org.example.range.authoring.json")), true);
-  assert.match(readFileSync(join(exportDir, "org.example.range.authoring.json"), "utf8"), /"type": "range"/);
+  assert.equal(existsSync(join(exportDir, "packages/org.example.range/authoring.json")), true);
+  assert.match(readFileSync(join(exportDir, "packages/org.example.range/authoring.json"), "utf8"), /"type": "range"/);
   const played = spawnSync(process.execPath, [join(exportDir, "player.mjs")], { encoding: "utf8" });
   assert.equal(played.status, 0, played.stderr);
   assert.match(played.stdout, /Win/);

@@ -5,13 +5,14 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { buildReleasePackage } from "../src/packages/release-pipeline.ts";
+import { removeOwnedTree } from "../src/packages/owned-tree.ts";
 import { writeYardExport } from "../src/modules/player-fixture.ts";
 
 const here = fileURLToPath(import.meta.url);
@@ -37,6 +38,9 @@ assert.notEqual(process.env.CGP_DESKTOP_NO_SANDBOX, "1");
 const require = createRequire(import.meta.url);
 const executablePath = require("electron") as string;
 const temporary = mkdtempSync(join(tmpdir(), "cgp-player-"));
+const evidence = join(root, "dist/player-evidence");
+let primary: unknown;
+try {
 const userData = join(temporary, "user");
 const refusedDir = join(temporary, "refused");
 const yardDir = join(temporary, "yard");
@@ -60,9 +64,8 @@ const built = spawnSync(process.execPath, ["--experimental-strip-types", join(ro
   cwd: root,
   stdio: "inherit",
 });
-if (built.status !== 0) process.exit(built.status ?? 1);
+if (built.status !== 0) throw new Error("Player build exited " + String(built.status ?? 1));
 
-const evidence = join(root, "dist/player-evidence");
 mkdirSync(evidence, { recursive: true });
 
 const electronArgs = (exportDir: string) => {
@@ -121,6 +124,13 @@ try {
   await page.keyboard.press("d");
   await page.waitForFunction(() => /x 16/.test(document.querySelector("#status")?.textContent ?? ""));
   await page.screenshot({ path: join(evidence, "player-moved.png") });
+  await page.click("#freeze");
+  await page.waitForFunction(() => document.querySelector("#freeze")?.getAttribute("aria-pressed") === "true");
+  const frozen = await page.textContent("#status");
+  await page.keyboard.press("d");
+  await page.waitForTimeout(300);
+  assert.equal(await page.textContent("#status"), frozen);
+  await page.click("#freeze");
   await page.click("#save");
   await page.waitForFunction(() => /held by the player|Save/.test(document.querySelector("#status")?.textContent ?? ""));
   await page.keyboard.press("d");
@@ -143,6 +153,20 @@ try {
 } finally {
   if (app.process().exitCode === null) await app.close().catch(() => undefined);
 }
+} catch (error) {
+  primary = error;
+} finally {
+  let cleanup: unknown;
+  try {
+    removeOwnedTree(temporary);
+  } catch (error) {
+    cleanup = error;
+  }
+  if (primary) {
+    if (cleanup) console.error(cleanup);
+    throw primary;
+  }
+  if (cleanup) throw cleanup;
+}
 
-rmSync(temporary, { recursive: true, force: true });
 console.log("CGP player window observed. Evidence: " + evidence);
