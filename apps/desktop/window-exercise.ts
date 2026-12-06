@@ -3,8 +3,10 @@
  * The requested content size must fit the work area and the window's own
  * minimum and maximum outer size. Foundations run 47595718312 on macOS asked
  * for 960x597. minHeight is 640 and the frame was 32, so the content floor is
- * 608. Electron kept 960x608. Run 47591268145 on Windows restored 960x607
- * after unmaximize; the target is applied only after that size settles.
+ * 608. Electron kept 960x608. Run 47630531215 then reached 1024x645 and
+ * reported maximized, because that outer size is the whole work area.
+ * Run 47591268145 on Windows restored 960x607 after unmaximize; the target
+ * is applied only after that size settles.
  */
 
 export type ExercisedWindow = {
@@ -120,7 +122,9 @@ export async function exerciseDesktopWindow(
   await setContent(window, target.width, target.height, work, frame);
   await delay(50);
   const stuck = round(window.getContentSize());
-  if (stuck[0] !== target.width || stuck[1] !== target.height || window.isMaximized() || window.isMinimized()) {
+  const fillsWork = stuck[0] === target.width && stuck[1] === target.height
+    && stuck[0] + frame.width === work.width && stuck[1] + frame.height === work.height;
+  if (stuck[0] !== target.width || stuck[1] !== target.height || window.isMinimized() || (window.isMaximized() && !fillsWork)) {
     throw new Error("content size " + stuck.join("x") + " != " + target.width + "x" + target.height
       + " work=" + work.width + "x" + work.height
       + " frame=" + frame.width + "x" + frame.height

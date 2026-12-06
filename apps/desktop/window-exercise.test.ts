@@ -38,6 +38,16 @@ test("a minimum window height raises a shrink that would fall through the frame"
   assert.equal(window.clamped, 0);
 });
 
+test("a fitted size that fills the work area may be reported maximized", async () => {
+  const window = new WorkAreaZoomWindow();
+  const result = await exerciseDesktopWindow(window, {
+    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1024, height: 677 } }),
+  }, { requireWindowManager: true });
+  assert.deepEqual([result.width, result.height], [1024, 645]);
+  assert.equal(window.maximized, true);
+  assert.equal(result.shrinkHeight, 608);
+});
+
 class DelayedRestoreWindow implements ExercisedWindow {
   content = [800, 600];
   normal = [800, 600];
@@ -152,5 +162,15 @@ class MinimumWindow extends DelayedRestoreWindow {
     this.maximized = true;
     this.content = [1024, 645];
     this.emit("maximize");
+  }
+}
+
+/** macOS reports zoomed when the outer window equals the work area. */
+class WorkAreaZoomWindow extends MinimumWindow {
+  override setContentSize(width: number, height: number): void {
+    super.setContentSize(width, height);
+    const outerWidth = this.content[0]! + this.frame[0]!;
+    const outerHeight = this.content[1]! + this.frame[1]!;
+    this.maximized = outerWidth === 1024 && outerHeight === 677;
   }
 }
