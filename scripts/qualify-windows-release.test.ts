@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { qualifyWindowsRelease } from "./qualify-windows-release.ts";
+import { qualifyWindowsRelease, publishedReleaseMatches } from "./qualify-windows-release.ts";
 
 const sha = "a".repeat(40);
 
@@ -47,6 +47,14 @@ test("windows release qualification recomputes hashes and requires both smoke re
       ok: true, signed: false, physicalMachine: true, sandboxDisabled: false,
     }) + "\n");
     assert.throws(() => qualifyWindowsRelease(root, sha), /unsigned CI record/);
+    const published = join(root, "published");
+    mkdirSync(published);
+    writeFileSync(join(published, "SHA256SUMS"), readFileSync(join(root, "SHA256SUMS")));
+    writeFileSync(join(published, "CGP-portable.exe"), "portable-bytes");
+    writeFileSync(join(published, "CGP-setup.exe"), "setup");
+    assert.doesNotThrow(() => publishedReleaseMatches(root, published));
+    writeFileSync(join(published, "CGP-portable.exe"), "other-bytes");
+    assert.throws(() => publishedReleaseMatches(root, published), /Published CGP-portable.exe/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

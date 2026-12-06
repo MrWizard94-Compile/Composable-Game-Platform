@@ -4,7 +4,7 @@ import { callService } from "../../src/foundations/dispatch.ts";
 import { resolveProfile, validateProfile } from "../../src/foundations/profile.ts";
 import { captureSave, restoreSave, type SaveDocument } from "../../src/foundations/save.ts";
 import { createBrowserWasmBackend } from "../../src/foundations/wasm-browser.ts";
-import { CATALOG, moduleIdOf, packagesFor, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
+import { CATALOG, moduleIdOf, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
 import { PROFILES } from "../../src/modules/profiles.ts";
 import { advanceSimulation, readSimulation, seedSimulation } from "../../src/modules/sim.ts";
 import { clockIntervalMs, takeFixedSteps, type RuntimeClock } from "../../src/modules/schedule.ts";
@@ -966,13 +966,10 @@ async function authorizeStored(): Promise<void> {
     });
     storedTrust = "authorized";
     const loaded = await loadStoredPackages(storedSessionId, pendingModules);
-    if (storedPlatformIds.some((id) => id !== "org.cgp.runtime-shell")) {
-      throw new Error("Installed preview only adds the public runtime shell. This is not a sandbox.");
+    if (storedPlatformIds.length > 0) {
+      throw new Error("This preview does not add a bundled runtime shell. Lock the shell package into the project.");
     }
-    const shell = storedPlatformIds.length > 0 ? packagesFor(storedPlatformIds) : [];
-    if (storedPlatformIds.length > 0 && shell.length !== storedPlatformIds.length) throw new Error("The public runtime shell is not available.");
-    const packages = [...shell, ...loaded];
-    await finishStored(packages, started, total, 32 * 1024 * 1024);
+    await finishStored(loaded, started, total, 32 * 1024 * 1024);
   } catch (error2) {
     lanternPhase = "Refused";
     lanternNote = error2 instanceof Error ? error2.message : String(error2);
@@ -1128,6 +1125,7 @@ function sceneAction(action: string | undefined, id: string | undefined, compone
     return true;
   }
   if (action === "scene-save") { void saveScene(); return true; }
+  if (action === "scene-lock") { void lockComposition(); return true; }
   if (action === "scene-export") { void exportScene(); return true; }
   if (action === "scene-play") { void playScene(); return true; }
   return false;
@@ -1186,13 +1184,9 @@ async function exportScene(): Promise<void> {
     return;
   }
   try {
-    const modules = installed
-      ? [
-          { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
-          { moduleId: installed.moduleId, version: installed.moduleVersion ?? installed.version, fromStore: true },
-        ]
-      : profile!.profile.modules;
-    const payload = { name: world.current.name, scene: world.current, modules };
+    const payload = installed
+      ? { name: world.current.name, scene: world.current, fromLock: true }
+      : { name: world.current.name, scene: world.current, modules: profile!.profile.modules };
     let result: { ok?: boolean; path?: string };
     try {
       result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
@@ -1219,14 +1213,42 @@ async function exportScene(): Promise<void> {
   }
   render();
 }
+async function lockComposition(): Promise<void> {
+  const providerId = resolvedSceneProvider();
+  const installed = installedSceneProviders.find((item) => item.profileId === providerId);
+  if (!installed) {
+    sceneNote = "Choose an installed provider. A bundled profile is not written into the store lock.";
+    render();
+    return;
+  }
+  try {
+    const result = await apiRequest<{ ok?: boolean; moduleCount: number; modules: Array<{ moduleId: string; version: string }> }>("/api/project/composition", {
+      method: "POST",
+      body: JSON.stringify({ moduleId: installed.moduleId, version: installed.moduleVersion ?? installed.version }),
+    });
+    sceneNote = "Locked " + result.moduleCount + " packages: " + result.modules.map((item) => item.moduleId + "@" + item.version).join(", ") + ".";
+    await refreshProjectData();
+  } catch (error) {
+    sceneNote = error instanceof Error ? error.message : String(error);
+  }
+  render();
+}
 async function playInstalled(installed: InstalledProvider): Promise<void> {
   if (busy) return;
+  if (!profileDraft && !projectError) await refreshProjectData();
+  const version = installed.moduleVersion ?? installed.version;
+  const pinned = projectInfo?.profile?.modules.some((item) => item.moduleId === installed.moduleId && item.version === version) === true;
+  if (!projectInfo?.lockExists || !pinned) {
+    sceneNote = "Lock composition before play. Preview runs the project lock and will not add a bundled runtime shell.";
+    render();
+    return;
+  }
   busy = true;
   compositionNotes = [];
   activeView = "play";
   runtimeTitle = installed.name;
   lanternPhase = "Opening";
-  lanternNote = "Opening installed provider " + installed.moduleId + ".";
+  lanternNote = "Opening the locked project. " + installed.moduleId + " is not loaded until you authorize it.";
   render();
   try {
     if (releaseFailed) {
@@ -1243,26 +1265,22 @@ async function playInstalled(installed: InstalledProvider): Promise<void> {
       lanternNote = "Release failed. The session id was kept. Retry Stop.";
       return;
     }
-    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; platformModuleIds?: string[]; composition?: string; modules: SessionModule[] }>(
-      "/api/providers/session",
-      { method: "POST", body: JSON.stringify({
-        moduleId: installed.moduleId,
-        version: installed.moduleVersion ?? installed.version,
-        platformModules: [{ moduleId: "org.cgp.runtime-shell", version: "1.0.0" }],
-      }) },
+    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; modules: SessionModule[]; resources?: Array<{ moduleId: string; path: string }> }>(
+      "/api/project/session",
+      { method: "POST", body: JSON.stringify({}) },
     );
     storedSessionId = opened.sessionId;
     storedTrust = "pending";
-    storedPlatformIds = opened.platformModuleIds ?? [];
+    storedPlatformIds = [];
     pendingModules = opened.modules;
-    sessionResources = [];
+    sessionResources = opened.resources ?? [];
     sessionBytes = opened.totalBytes;
     seedLaunchScene = true;
     launchScene = JSON.parse(JSON.stringify(world.current)) as SceneDocument;
     playSource = "stored";
     try { sessionStorage.setItem(SESSION_KEY, opened.sessionId); } catch { /* private mode */ }
     lanternPhase = "Authorize";
-    lanternNote = "Trusted development execution. This is not a sandbox. Authorize before " + installed.moduleId + " is fetched or imported.";
+    lanternNote = "Trusted development execution. This is not a sandbox. Authorize before the locked packages are fetched or imported.";
   } catch (error2) {
     lanternPhase = "Refused";
     lanternNote = error2 instanceof Error ? error2.message : String(error2);

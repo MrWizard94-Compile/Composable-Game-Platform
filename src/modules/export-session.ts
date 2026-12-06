@@ -4,7 +4,8 @@
  * They are not substituted from the bundled source registry.
  * The runtime shell is the public slot owner and is not a game.
  */
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { IN_PROCESS_POLICY } from "../foundations/backend.ts";
@@ -13,10 +14,11 @@ import { compose, type ModuleImplementation, type ModulePackage } from "../found
 import { packagesFor } from "./registry.ts";
 import { sceneError, type SceneDocument } from "./scene.ts";
 
-type ExportModule = { moduleId?: string; version?: string; file?: string; manifest?: string; role?: string };
+type ExportModule = { moduleId?: string; version?: string; file?: string; manifest?: string; role?: string; artifactDigest?: string };
 
 export async function runExportSession(root: string, actions?: readonly string[]): Promise<string> {
   const directory = resolve(root);
+  verifyIntegrityIfPresent(directory);
   const spec = JSON.parse(readFileSync(resolve(directory, "cgp-export.json"), "utf8")) as {
     name?: string;
     modules?: ExportModule[];
@@ -95,6 +97,10 @@ async function loadPackages(root: string, modules: ExportModule[]): Promise<Modu
 async function loadFileModule(root: string, item: ExportModule): Promise<ModulePackage> {
   const full = resolve(root, item.file ?? "");
   assertInside(root, full);
+  if (typeof item.artifactDigest === "string") {
+    const digest = "sha256:" + createHash("sha256").update(readFileSync(full)).digest("hex");
+    if (digest !== item.artifactDigest) throw new Error("Export artifact digest does not match the verified package.");
+  }
   const imported = await import(pathToFileURL(full).href) as { manifest?: unknown; implementation?: ModuleImplementation };
   if (!imported.implementation) throw new Error("Export module file did not export an implementation.");
   const manifest = readExportManifest(root, item, imported.manifest);
@@ -120,6 +126,24 @@ function readExportManifest(root: string, item: ExportModule, embedded: unknown)
     }
   }
   return parsed;
+}
+
+function verifyIntegrityIfPresent(root: string): void {
+  const path = resolve(root, "export-integrity.json");
+  if (!existsSync(path)) return;
+  const integrity = JSON.parse(readFileSync(path, "utf8")) as { format?: string; files?: Record<string, string> };
+  if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) throw new Error("Export integrity record is invalid.");
+  const names = Object.keys(integrity.files);
+  if (names.length < 3 || names.length > 32) throw new Error("Export integrity record is invalid.");
+  for (const name of names) {
+    if (name !== "export-integrity.json" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      throw new Error("Export integrity names a file this export does not own.");
+    }
+    const full = resolve(root, name);
+    assertInside(root, full);
+    const digest = createHash("sha256").update(readFileSync(full)).digest("hex");
+    if (digest !== integrity.files[name]) throw new Error("Export file hash does not match: " + name);
+  }
 }
 
 function assertInside(root: string, full: string): void {

@@ -87,6 +87,7 @@ export function renderWorld(
     + addComponents
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-new">New scene</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-save">Save scene</button>'
+    + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-lock">Lock composition</button>'
     + '<button class="cgp-button cgp-button--secondary" type="button" data-action="scene-export">Export game</button>'
     + '<button class="cgp-button cgp-button--primary" type="button" data-action="scene-play">Play scene</button>'
     + "</div>"

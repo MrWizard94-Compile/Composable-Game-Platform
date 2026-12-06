@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,7 @@ import { createProjectLock, resolveProjectLock } from "../packages/project-lock.
 import { createConsoleServer } from "../../scripts/serve-console.ts";
 import { CATALOG, moduleIdOf, packagesFor } from "./registry.ts";
 import { discoverInstalledProviders, manifestDiscoveryRecord, readAuthoringDocument } from "./installed-providers.ts";
+import { emptyScene } from "./scene.ts";
 
 function makeWritable(directory: string): void {
   if (!existsSync(directory)) return;
@@ -94,6 +96,16 @@ async function stagePackage(root: string, version: string, mark: string): Promis
   return staging;
 }
 
+async function stageShell(root: string): Promise<string> {
+  const staging = join(root, "shell-stage");
+  await buildReleasePackage({
+    sourceDirectory: join(process.cwd(), "src/modules/org.cgp.runtime-shell"),
+    releaseDirectory: join(root, "shell-release"),
+    stagingDirectory: staging,
+  });
+  return staging;
+}
+
 function request(port: number, method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
   return new Promise((resolveRequest, rejectRequest) => {
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
@@ -151,27 +163,50 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   const resolved = await resolveProjectLock(store, profile, lock);
   assert.equal(resolved.modules[0]?.entry.packageTreeDigest, first.entry.packageTreeDigest);
   assert.equal(existsSync(trace), false);
+  const shellStage = await stageShell(root);
+  const shell = await registerStagedPackage(shellStage, store);
+  assert.equal(existsSync(trace), false);
 
-  const server = createConsoleServer({ storeDirectory: store });
+  const profilePath = join(root, "project.json");
+  const lockPath = join(root, "project.cgp.lock.json");
+  writeFileSync(profilePath, JSON.stringify(profile, null, 2) + "\n");
+  writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
+  const server = createConsoleServer({ storeDirectory: store, profilePath, lockPath });
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
   t.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
   const listed = JSON.parse((await request(address.port, "GET", "/api/providers")).text) as { providers: { moduleId: string; version: string; surface?: { components?: { type?: string }[] } }[] };
   assert.equal(listed.providers.some((item) => item.moduleId === "org.example.range" && item.version === "1.0.0" && item.surface?.components?.[0]?.type === "range"), true);
-  const opened = JSON.parse((await request(address.port, "POST", "/api/providers/session", {
+  const refusedSession = await request(address.port, "POST", "/api/providers/session", {
     moduleId: "org.example.range",
     version: "1.0.0",
     platformModules: [{ moduleId: "org.cgp.runtime-shell", version: "1.0.0" }],
-  })).text) as {
-    ok?: boolean; sessionId: string; platformModuleIds: string[]; trust: string; composition?: string;
+  });
+  assert.equal(refusedSession.status, 409);
+  assert.match(refusedSession.text, /not a project composition/);
+  const shellLess = await request(address.port, "POST", "/api/project/export", {
+    name: "Range",
+    scene: emptyScene("Range"),
+    fromLock: true,
+    actions: ["east"],
+  });
+  assert.equal(shellLess.status, 400);
+  assert.match(shellLess.text, /runtime\.shell/);
+  assert.equal(existsSync(trace), false);
+  const composed = JSON.parse((await request(address.port, "POST", "/api/project/composition", {
+    moduleId: "org.example.range",
+    version: "1.0.0",
+  })).text) as { ok?: boolean; modules: { moduleId: string; version: string }[] };
+  assert.equal(composed.ok, true);
+  assert.deepEqual(composed.modules.map((item) => item.moduleId), ["org.cgp.runtime-shell", "org.example.range"]);
+  assert.equal(existsSync(trace), false);
+  const opened = JSON.parse((await request(address.port, "POST", "/api/project/session", {})).text) as {
+    ok?: boolean; sessionId: string; trust: string; modules: { moduleId: string }[];
   };
   assert.equal(opened.ok, true);
   assert.equal(opened.trust, "pending");
-  assert.equal(opened.composition, "package-preview");
-  assert.deepEqual(opened.platformModuleIds, ["org.cgp.runtime-shell"]);
-  const bare = JSON.parse((await request(address.port, "POST", "/api/providers/session", { moduleId: "org.example.range", version: "1.0.0" })).text) as { platformModuleIds: string[] };
-  assert.deepEqual(bare.platformModuleIds, []);
+  assert.deepEqual(opened.modules.map((item) => item.moduleId), ["org.cgp.runtime-shell", "org.example.range"]);
   const early = await request(address.port, "GET", "/api/project/session/artifact?session=" + opened.sessionId + "&module=org.example.range");
   assert.equal(early.status, 403);
   const authorized = await request(address.port, "POST", "/api/project/session/authorize", { sessionId: opened.sessionId, trust: "trusted-development" });
@@ -180,25 +215,29 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   assert.equal(artifact.status, 200);
   assert.equal(existsSync(trace), false);
   assert.match(artifact.text, /implementation/);
-  assert.match(artifact.text, /org\.example\.range|one/);
+  assert.match(artifact.text, /one/);
+  const shellArtifact = await request(address.port, "GET", "/api/project/session/artifact?session=" + opened.sessionId + "&module=org.cgp.runtime-shell");
+  assert.equal(shellArtifact.status, 200);
+  assert.match(shellArtifact.text, /implementation/);
   const released = await request(address.port, "POST", "/api/project/session/release", { sessionId: opened.sessionId });
   assert.equal(JSON.parse(released.text).released, true);
-
-  const imported = await import(pathToFileURL(join(first.objectDirectory, "module.mjs")).href) as { implementation?: ModuleImplementation };
+  const exported = await request(address.port, "POST", "/api/project/export", {
+    name: "Range",
+    scene: emptyScene("Range"),
+    fromLock: true,
+    actions: ["step", "east"],
+  });
+  assert.equal(exported.status, 200, exported.text);
+  const exportDir = join(root, "project.export");
+  const exportSpec = JSON.parse(readFileSync(join(exportDir, "cgp-export.json"), "utf8")) as { modules: { moduleId: string; file?: string; role?: string }[] };
+  assert.equal(exportSpec.modules.every((item) => typeof item.file === "string" && item.role === undefined), true);
+  assert.equal(existsSync(join(exportDir, "cgp.lock.json")), true);
+  assert.equal(existsSync(join(exportDir, "org.cgp.runtime-shell.manifest.json")), true);
+  const played = spawnSync(process.execPath, [join(exportDir, "player.mjs")], { encoding: "utf8" });
+  assert.equal(played.status, 0, played.stderr);
+  assert.match(played.stdout, /Win/);
+  assert.match(played.stdout, /one/);
   assert.match(readFileSync(trace, "utf8"), /imported/);
-  const composition = await compose([
-    ...packagesFor(["org.cgp.runtime-shell"]),
-    { manifest, implementation: imported.implementation! },
-  ], { policy: IN_PROCESS_POLICY, profileName: "Range" });
-  try {
-    assert.equal((await callService(composition, "runtime.seed", {})).ok, true);
-    assert.equal((await callService(composition, "runtime.act", { action: "east" })).ok, true);
-    const status = await callService(composition, "runtime.status", {});
-    assert.match(JSON.stringify(status.output), /Win/);
-    assert.match(JSON.stringify(status.output), /one/);
-  } finally {
-    await composition.shutdown();
-  }
 
   const secondStage = await stagePackage(root, "1.1.0", "two");
   const second = await registerStagedPackage(secondStage, store);
@@ -218,8 +257,10 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   const secondManifest = JSON.parse(readFileSync(join(second.objectDirectory, "manifest.json"), "utf8")) as { moduleId: string; version: string };
   assert.equal(secondManifest.version, "1.1.0");
   const replaced = await import(pathToFileURL(join(second.objectDirectory, "module.mjs")).href) as { implementation?: ModuleImplementation };
+  const shellManifest = JSON.parse(readFileSync(join(shell.objectDirectory, "manifest.json"), "utf8")) as { moduleId: string; version: string };
+  const shellModule = await import(pathToFileURL(join(shell.objectDirectory, "module.mjs")).href) as { implementation?: ModuleImplementation };
   const again = await compose([
-    ...packagesFor(["org.cgp.runtime-shell"]),
+    { manifest: shellManifest, implementation: shellModule.implementation! },
     { manifest: secondManifest, implementation: replaced.implementation! },
   ], { policy: IN_PROCESS_POLICY, profileName: "Range" });
   try {

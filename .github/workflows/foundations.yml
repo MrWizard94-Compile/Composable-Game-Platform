@@ -243,12 +243,10 @@ jobs:
               }
             ' "$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"
             tmp="$(mktemp -d)"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$tmp" --clobber
-            if ! cmp -s "$tmp/SHA256SUMS" dist/desktop-pack/SHA256SUMS; then
-              echo "existing release checksums do not match this qualified artifact"
-              exit 1
-            fi
-            echo "existing release $tag already targets $GITHUB_SHA and its checksums match. This is not a new publication."
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$tmp" --clobber \
+              --pattern SHA256SUMS --pattern CGP-portable.exe --pattern CGP-setup.exe
+            node --experimental-strip-types scripts/qualify-windows-release.ts --compare dist/desktop-pack "$tmp"
+            echo "existing release $tag already targets $GITHUB_SHA and its executable bytes match SHA256SUMS. This is not a new publication."
             exit 0
           fi
           gh release create "$tag" \

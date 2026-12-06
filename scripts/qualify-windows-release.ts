@@ -51,10 +51,33 @@ export function qualifyWindowsRelease(directory: string, expectedSha: string): v
   }
 }
 
+/** A pre-existing release is accepted only when its checksum file and executable bytes match. */
+export function publishedReleaseMatches(qualifiedDirectory: string, publishedDirectory: string): void {
+  const qualified = normalizeSums(readFileSync(join(qualifiedDirectory, "SHA256SUMS"), "utf8"));
+  const published = normalizeSums(readFileSync(join(publishedDirectory, "SHA256SUMS"), "utf8"));
+  if (qualified !== published) throw new Error("Published SHA256SUMS does not match the qualified artifact.");
+  const expected = new Map<string, string>();
+  for (const line of qualified.split("\n")) {
+    if (line.length === 0) continue;
+    const match = /^([0-9a-f]{64})  (\S+)$/.exec(line);
+    if (!match || !match[1] || !match[2]) throw new Error("SHA256SUMS line is invalid.");
+    expected.set(match[2], match[1]);
+  }
+  for (const name of ["CGP-portable.exe", "CGP-setup.exe"]) {
+    const actual = createHash("sha256").update(readFileSync(join(publishedDirectory, name))).digest("hex");
+    if (expected.get(name) !== actual) throw new Error("Published " + name + " does not match SHA256SUMS.");
+  }
+}
+
+function normalizeSums(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim() + "\n";
+}
+
 const invoked = process.argv[1]?.endsWith("qualify-windows-release.ts");
 if (invoked) {
   try {
-    qualifyWindowsRelease(process.argv[2] ?? "", process.argv[3] ?? "");
+    if (process.argv[2] === "--compare") publishedReleaseMatches(process.argv[3] ?? "", process.argv[4] ?? "");
+    else qualifyWindowsRelease(process.argv[2] ?? "", process.argv[3] ?? "");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

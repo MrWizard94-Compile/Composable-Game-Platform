@@ -10,9 +10,11 @@ import { validateReleasePackageDirectory } from "../src/packages/package-directo
 import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompositionLease, releaseCompositionLease, listCompositionLeases, resolveLocalPackage } from "../src/packages/local-store.ts";
 import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { validateProfile } from "../src/foundations/profile.ts";
+import { validateManifest } from "../src/foundations/manifest.ts";
+import { satisfies } from "../src/foundations/semver.ts";
 import { isModuleId } from "../src/foundations/manifest.ts";
 import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
-import { writeGameExport } from "./write-export.ts";
+import { modulesFromProjectSnapshot, writeGameExport } from "./write-export.ts";
 import { discoverInstalledProviders, manifestDiscoveryRecord, readAuthoringDocument } from "../src/modules/installed-providers.ts";
 
 export type ConsoleApiOptions = {
@@ -131,6 +133,42 @@ function projectProfile(config: Config) {
 function projectLock(config: Config) {
   if (!config.lockPath) throw new Error("Project lockfile path is not configured. Start with --lock <cgp.lock.json>.");
   return strictFile(config.lockPath);
+}
+async function readStoreManifest(storeDirectory: string, moduleId: string, version: string) {
+  const resolved = await resolveLocalPackage(storeDirectory, moduleId, version);
+  if (!resolved) throw new Error(moduleId + "@" + version + " is not in the store.");
+  const parsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json"))), "manifest.json");
+  if (!parsed.ok) throw new Error(parsed.error);
+  const checked = validateManifest(parsed.value);
+  if (!checked.ok) throw new Error("Stored manifest is invalid: " + checked.errors.map((item) => item.message).join("; "));
+  if (checked.manifest.moduleId !== moduleId || checked.manifest.version !== version) {
+    throw new Error("Stored manifest does not match " + moduleId + "@" + version + ".");
+  }
+  return { resolved, manifest: checked.manifest };
+}
+async function runtimeShellPin(storeDirectory: string, moduleId: string, version: string): Promise<{ moduleId: string; version: string }[]> {
+  const selected = await readStoreManifest(storeDirectory, moduleId, version);
+  const requirement = selected.manifest.requires.find((item) => item.capability === "runtime.shell" && !item.optional);
+  const pins: { moduleId: string; version: string }[] = [];
+  if (requirement) {
+    const catalog = readLocalCatalog(storeDirectory);
+    const matches: { moduleId: string; version: string }[] = [];
+    for (const entry of catalog.entries) {
+      if (requirement.moduleId && entry.moduleId !== requirement.moduleId) continue;
+      const candidate = await readStoreManifest(storeDirectory, entry.moduleId, entry.version);
+      const provided = candidate.manifest.provides.some((item) => item.capability === "runtime.shell" && satisfies(item.version, requirement.version));
+      if (provided) matches.push({ moduleId: entry.moduleId, version: entry.version });
+    }
+    if (matches.length !== 1) {
+      const listed = matches.map((item) => item.moduleId + "@" + item.version).join(", ") || "none";
+      throw new Error("The project needs exactly one installed package that provides runtime.shell " + requirement.version + ". Found: " + listed + ". This preview will not use the bundled shell.");
+    }
+    const shell = matches[0];
+    if (!shell) throw new Error("The project needs an installed runtime shell.");
+    if (shell.moduleId !== moduleId || shell.version !== version) pins.push(shell);
+  }
+  pins.push({ moduleId, version });
+  return pins;
 }
 function writeLock(path: string, content: string, mode: "create" | "update"): void {
   const parent = dirname(path);
@@ -459,82 +497,40 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         requireLocalSameOrigin(request);
         const body = await requestBody(request, pathname === "/api/project/scene" || pathname === "/api/project/export" ? 1024 * 1024 : BODY_LIMIT);
         if (pathname === "/api/providers/session") {
-          if (sessions.size >= SESSION_CAP) throw new Error("Release a stored session before opening another. This console keeps at most " + SESSION_CAP + ".");
+          json(response, 409, {
+            ok: false,
+            error: "A provider session is not a project composition. Lock the provider into the project, then open the project session.",
+          });
+          return;
+        }
+        if (pathname === "/api/project/composition") {
+          if (!config.profilePath || !config.lockPath) throw new Error("Project profile and lockfile are required. Start with --profile and --lock.");
           const moduleId = body.moduleId;
           const version = body.version;
           if (typeof moduleId !== "string" || !isModuleId(moduleId) || typeof version !== "string" || version.length < 1 || version.length > 32) {
             throw new Error("Installed provider pin is invalid.");
           }
-          const report = await verifyLocalStore(config.storeDirectory);
-          if (report.errors.some((item) => item.moduleId === moduleId && item.version === version)) {
-            throw new Error("Installed provider did not verify.");
+          const pins = await runtimeShellPin(config.storeDirectory, moduleId, version);
+          let profileId = "org.cgp.studio-project";
+          let name = "Studio Project";
+          let description: string | undefined;
+          if (existsSync(config.profilePath)) {
+            const current = projectProfile(config);
+            profileId = current.profileId;
+            name = current.name;
+            description = current.description;
           }
-          const resolved = await resolveLocalPackage(config.storeDirectory, moduleId, version);
-          if (!resolved) throw new Error("Installed provider is not in the store.");
-          const manifestParsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json"))), "manifest.json");
-          if (!manifestParsed.ok) throw new Error(manifestParsed.error);
-          const record = manifestDiscoveryRecord(manifestParsed.value);
-          if (!record || record.manifest.moduleId !== moduleId || record.manifest.version !== version) {
-            throw new Error("Installed provider manifest does not match the store.");
-          }
-          const descriptorParsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "cgp-package.json"))), "cgp-package.json");
-          if (!descriptorParsed.ok) throw new Error(descriptorParsed.error);
-          const descriptor = descriptorParsed.value as { runtime?: { kind?: string; entry?: string } };
-          const kind = descriptor.runtime?.kind;
-          const entryName = descriptor.runtime?.entry;
-          if ((kind !== "javascript-esm" || entryName !== "module.mjs") && (kind !== "wasm-core" || entryName !== "module.wasm")) {
-            throw new Error("Installed provider runtime is not a supported package entry.");
-          }
-          const artifactInfo = lstatSync(join(resolved.objectDirectory, entryName));
-          if (artifactInfo.isSymbolicLink() || !artifactInfo.isFile()) throw new Error("Installed provider artifact is not a regular file.");
-          const bytes = new Uint8Array(readFileSync(join(resolved.objectDirectory, entryName)));
-          const requestedPlatform = Array.isArray(body.platformModules) ? body.platformModules : [];
-          if (requestedPlatform.length > 4) throw new Error("Platform module list is invalid.");
-          const platformModuleIds: string[] = [];
-          for (const item of requestedPlatform) {
-            const row = item as { moduleId?: unknown; version?: unknown };
-            if (!row || row.moduleId !== "org.cgp.runtime-shell" || row.version !== "1.0.0") {
-              throw new Error("Name the public runtime shell explicitly. This preview does not inject one.");
-            }
-            platformModuleIds.push(row.moduleId);
-          }
-          const lease = await acquireCompositionLease(config.storeDirectory, [resolved.entry.packageTreeDigest]);
-          const sessionId = randomUUID();
-          const session: LiveSession = {
-            sessionId,
-            leaseId: lease.leaseId,
-            token: lease.token,
-            totalBytes: bytes.byteLength,
-            trust: "pending",
-            releaseState: "idle",
-            modules: [{
-              moduleId,
-              version,
-              runtime: kind,
-              artifactDigest: resolved.entry.artifactDigest,
-              manifest: manifestParsed.value,
-              bytes,
-              files: [],
-            }],
-          };
-          sessions.set(sessionId, session);
+          const profile = { profileId, name, ...(description ? { description } : {}), modules: pins };
+          const checked = validateProfile(profile);
+          if (!checked.ok) throw new Error("Project profile validation failed: " + checked.errors.map((item) => item.message).join("; "));
+          writeLock(config.profilePath, JSON.stringify(checked.profile, null, 2) + "\n", existsSync(config.profilePath) ? "update" : "create");
+          const lock = await createProjectLock(config.storeDirectory, checked.profile);
+          writeLock(config.lockPath, JSON.stringify(lock, null, 2) + "\n", existsSync(config.lockPath) ? "update" : "create");
           json(response, 200, {
             ok: true,
-            sessionId,
-            trust: session.trust,
-            totalBytes: session.totalBytes,
-            byteLimit: SNAPSHOT_LIMIT,
-            platformModuleIds,
-            composition: "package-preview",
-            modules: session.modules.map((item) => ({
-              moduleId: item.moduleId,
-              version: item.version,
-              runtime: item.runtime,
-              artifactDigest: item.artifactDigest,
-              byteLength: item.bytes.byteLength,
-              manifest: item.manifest,
-            })),
-            resources: [],
+            profileId: lock.profileId,
+            moduleCount: lock.modules.length,
+            modules: lock.modules.map((item) => ({ moduleId: item.moduleId, version: item.version, packageTreeDigest: item.packageTreeDigest })),
           });
           return;
         }
@@ -607,6 +603,26 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           }
           const problem = sceneError(body.scene);
           if (problem) throw new Error(problem);
+          const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
+          const actions = Array.isArray(body.actions) ? body.actions.filter((item): item is string => typeof item === "string") : undefined;
+          if (body.fromLock === true) {
+            if (body.modules !== undefined) throw new Error("A locked export does not accept a caller module list.");
+            if (!config.lockPath) throw new Error("Project lockfile path is not configured. Start with --lock <cgp.lock.json>.");
+            const snapshot = await snapshotProjectLock(config.storeDirectory, projectProfile(config), projectLock(config), SNAPSHOT_LIMIT);
+            const lockedModules = modulesFromProjectSnapshot(snapshot);
+            await writeGameExport(dir, {
+              name,
+              modules: lockedModules,
+              scene: body.scene as SceneDocument,
+              documents: [
+                { name: "project.json", bytes: new Uint8Array(readFileSync(config.profilePath)) },
+                { name: "cgp.lock.json", bytes: new Uint8Array(readFileSync(config.lockPath)) },
+              ],
+              ...(actions && actions.length > 0 ? { actions } : {}),
+            }, { replaceOwned: body.replaceOwned === true });
+            json(response, 200, { ok: true, path: dir, entry: "player.mjs" });
+            return;
+          }
           if (!Array.isArray(body.modules)) throw new Error("Export modules are missing.");
           const modules = [];
           for (const item of body.modules) {
@@ -648,8 +664,6 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             const manifestName = row.moduleId + ".manifest.json";
             modules.push({ moduleId: row.moduleId, version: row.version, fileName, source, manifest, manifestName });
           }
-          const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
-          const actions = Array.isArray(body.actions) ? body.actions.filter((item): item is string => typeof item === "string") : undefined;
           await writeGameExport(dir, {
             name,
             modules,

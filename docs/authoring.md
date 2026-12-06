@@ -45,9 +45,9 @@ An optional `authoring.json` beside the release files describes controls. CGP do
 
 `capability` must be one the package manifest provides. Component `type` values are unique. Field `key` values are unique across the document. `kind` is `number`, `text`, or `boolean`. Numbers must be finite. `min` cannot be greater than `max`, and a numeric `default` must sit inside that range. Text and boolean fields do not take `min` or `max`. Include the file with `--include authoring.json`. Two installed versions of one module stay separate catalog rows. Selecting one does not silently prefer the other.
 
-The public runtime shell, `org.cgp.runtime-shell` at `1.0.0`, is not a store package. A preview or export that needs it must name that id and version. CGP does not append it in secret. That preview is still one package plus the named shell. It is not the project lock. Trusted development is not a sandbox.
+Build `org.cgp.runtime-shell` at `1.0.0` with the public packer and register it when a package requires `runtime.shell`. Lock composition writes that exact package and the selected provider into the project profile and lock. It does not import either package. Play opens that lock through the project session. It does not open a second session and it does not add the bundled shell. A locked export copies each package's `module.mjs` and `manifest.json` from the verified snapshot, plus `project.json` and `cgp.lock.json`. A bundled reference profile that is not in the store can still name module ids. That path is not an installed package. Trusted development is not a sandbox.
 
-`module.mjs` exports `implementation` only. `manifest.json` stays a separate file. An export of a locked package copies those verified bytes and records the shell as `role: "platform"` when the caller names it.
+`module.mjs` exports `implementation` only. `manifest.json` stays a separate file. The player checks the export integrity record and the recorded artifact digest before it imports those files. It still runs under Node 22. It is not a Windows executable.
 
 ## Local content store
 

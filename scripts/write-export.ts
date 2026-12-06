@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, wr
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isModuleId } from "../src/foundations/manifest.ts";
+import { computeArtifactDigest } from "../src/packages/package-format.ts";
 import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
 
 export type ExportModule = {
@@ -16,6 +17,45 @@ export type ExportModule = {
   manifestName?: string;
   role?: "platform";
 };
+
+export type ExportDocument = { name: string; bytes: Uint8Array };
+
+export type LockedSnapshotModule = {
+  entry: { moduleId: string; version: string; artifactDigest: string; runtime: string };
+  manifest: { provides?: readonly { capability?: string }[] };
+  artifactBytes: Uint8Array;
+  files: readonly { path: string; bytes: Uint8Array }[];
+};
+
+/** Copies verified snapshot bytes. A missing runtime shell is a refusal, not a bundled substitute. */
+export function modulesFromProjectSnapshot(snapshot: { modules: readonly LockedSnapshotModule[] }): ExportModule[] {
+  if (snapshot.modules.length < 1 || snapshot.modules.length > 32) throw new Error("Locked export has no package bytes.");
+  const shell = snapshot.modules.some((item) => item.manifest.provides?.some((row) => row.capability === "runtime.shell"));
+  if (!shell) {
+    throw new Error("The project lock does not include a package that provides runtime.shell. Register that package and update the lock. This export will not substitute the bundled shell.");
+  }
+  return snapshot.modules.map((item) => {
+    if (item.entry.runtime !== "javascript-esm") {
+      throw new Error("This player export does not include " + item.entry.runtime + " packages.");
+    }
+    if (computeArtifactDigest(item.artifactBytes) !== item.entry.artifactDigest) {
+      throw new Error("Export artifact digest does not match the verified package.");
+    }
+    const manifest = item.files.find((file) => file.path === "manifest.json")?.bytes;
+    if (!manifest) throw new Error("Locked package has no manifest.json: " + item.entry.moduleId);
+    const fileName = item.entry.moduleId + ".mjs";
+    const manifestName = item.entry.moduleId + ".manifest.json";
+    if (!ownedName(fileName) || !ownedName(manifestName)) throw new Error("Export module file name is invalid.");
+    return {
+      moduleId: item.entry.moduleId,
+      version: item.entry.version,
+      fileName,
+      source: item.artifactBytes,
+      manifest,
+      manifestName,
+    };
+  });
+}
 
 export type ExportFailpoint = "after-stage" | "after-first-backup" | "after-move-aside" | "after-first-publish" | "before-cleanup";
 
@@ -33,7 +73,7 @@ const FORMAT = "cgp.export/1";
 
 export async function writeGameExport(
   outDir: string,
-  spec: { name: string; modules: ExportModule[]; scene: SceneDocument; actions?: string[]; interactive?: boolean },
+  spec: { name: string; modules: ExportModule[]; scene: SceneDocument; actions?: string[]; interactive?: boolean; documents?: ExportDocument[] },
   options: ExportWriteOptions = {},
 ): Promise<void> {
   const problem = sceneError(spec.scene);
@@ -64,6 +104,20 @@ export async function writeGameExport(
         throw new Error("Export module manifest is invalid.");
       }
     }
+  }
+  const documents = spec.documents ?? [];
+  if (documents.length > 8) throw new Error("Export document list is invalid.");
+  const taken = new Set<string>(["cgp-export.json", "scene.json", "player.mjs", "export-integrity.json"]);
+  for (const item of spec.modules) {
+    if (item.fileName) taken.add(item.fileName);
+    if (item.manifestName) taken.add(item.manifestName);
+  }
+  for (const document of documents) {
+    if (!document || !ownedName(document.name) || taken.has(document.name)) throw new Error("Export document name is invalid.");
+    if (!(document.bytes instanceof Uint8Array) || document.bytes.byteLength < 2 || document.bytes.byteLength > 2 * 1024 * 1024) {
+      throw new Error("Export document bytes are invalid.");
+    }
+    taken.add(document.name);
   }
   const dest = resolve(outDir);
   if (dest === dirname(dest)) throw new Error("Export destination cannot be a filesystem root.");
@@ -144,13 +198,13 @@ export async function writeGameExport(
 
 async function buildInto(
   directory: string,
-  spec: { name: string; modules: ExportModule[]; scene: SceneDocument; actions?: string[]; interactive?: boolean },
+  spec: { name: string; modules: ExportModule[]; scene: SceneDocument; actions?: string[]; interactive?: boolean; documents?: ExportDocument[] },
 ): Promise<void> {
   const identity: {
     format: string;
     name: string;
     version: string;
-    modules: { moduleId: string; version: string; file?: string; manifest?: string; role?: "platform" }[];
+    modules: { moduleId: string; version: string; file?: string; manifest?: string; role?: "platform"; artifactDigest?: string }[];
     entry: string;
     runtime: string;
     note: string;
@@ -168,6 +222,7 @@ async function buildInto(
         version: item.version,
         file: item.fileName,
         ...(item.manifestName ? { manifest: item.manifestName } : {}),
+        ...(item.source ? { artifactDigest: computeArtifactDigest(item.source) } : {}),
       };
     }),
     entry: "player.mjs",
@@ -182,6 +237,7 @@ async function buildInto(
     if (item.source && item.fileName) writeFileSync(join(directory, item.fileName), item.source);
     if (item.manifest && item.manifestName) writeFileSync(join(directory, item.manifestName), item.manifest);
   }
+  for (const document of spec.documents ?? []) writeFileSync(join(directory, document.name), document.bytes);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const { build } = await import("esbuild");
   await build({
@@ -194,7 +250,13 @@ async function buildInto(
     outfile: join(directory, "player.mjs"),
     logLevel: "silent",
   });
-  const names = ["cgp-export.json", "scene.json", "player.mjs", ...spec.modules.flatMap((item) => [item.fileName, item.manifestName].filter((name): name is string => typeof name === "string"))];
+  const names = [
+    "cgp-export.json",
+    "scene.json",
+    "player.mjs",
+    ...spec.modules.flatMap((item) => [item.fileName, item.manifestName].filter((name): name is string => typeof name === "string")),
+    ...(spec.documents ?? []).map((document) => document.name),
+  ];
   const files: Record<string, string> = {};
   for (const name of names) files[name] = sha(readFileSync(join(directory, name)));
   const integrity = { format: "cgp.export-integrity/1", files };
