@@ -12,6 +12,7 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { defaultSettings, runShutdown, settingsError, type DesktopSettings } from "./lifecycle.ts";
 import { exerciseDesktopWindow } from "./window-exercise.ts";
+import { openPlayerWindow } from "../player/host.ts";
 import {
   openProjectDirectory,
   rememberProject,
@@ -200,6 +201,16 @@ function startStudio(root: string, paths?: ProjectPaths): Promise<Studio> {
 }
 
 void app.whenReady().then(async () => {
+  const playIndex = process.argv.indexOf("--play");
+  const playDir = playIndex >= 0 ? process.argv[playIndex + 1] : "";
+  if (playDir && !smoke) {
+    const assetDir = join(app.getAppPath(), "dist/player");
+    const fallback = join(process.cwd(), "dist/player");
+    const assets = existsSync(join(assetDir, "index.html")) ? assetDir : fallback;
+    if (!existsSync(join(assets, "index.html"))) throw new Error("CGP player assets are missing from " + assets + ".");
+    await openPlayerWindow(playDir, assets);
+    return;
+  }
   const located = app.getAppPath();
   desktopLog("appPath " + located);
   const root = [located, join(located, ".."), join(located, "../.."), process.cwd()].find((candidate) => existsSync(join(candidate, "scripts/serve-console.ts")));

@@ -22,10 +22,15 @@ const built = spawnSync(process.execPath, ["--experimental-strip-types", resolve
   stdio: "inherit",
 });
 if (built.status !== 0) process.exit(built.status ?? 1);
+const player = spawnSync(process.execPath, ["--experimental-strip-types", resolve(root, "scripts/build-player.ts")], {
+  cwd: root,
+  stdio: "inherit",
+});
+if (player.status !== 0) process.exit(player.status ?? 1);
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-for (const relative of ["dist/desktop", "dist/console", "scripts", "src", "assets", "profiles"]) {
+for (const relative of ["dist/desktop", "dist/console", "dist/player", "scripts", "src", "assets", "profiles"]) {
   cpSync(resolve(root, relative), resolve(stage, relative), { recursive: true });
 }
 mkdirSync(resolve(stage, "node_modules"), { recursive: true });
@@ -56,6 +61,7 @@ files:
   - package.json
   - dist/desktop/**
   - dist/console/**
+  - dist/player/**
   - assets/**
   - scripts/**
   - src/**

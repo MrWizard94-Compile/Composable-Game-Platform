@@ -16,6 +16,13 @@ export type ExportModule = {
   manifest?: Uint8Array;
   manifestName?: string;
   role?: "platform";
+  resources?: ExportResource[];
+};
+
+export type ExportResource = {
+  fileName: string;
+  packagePath: string;
+  bytes: Uint8Array;
 };
 
 export type ExportDocument = { name: string; bytes: Uint8Array };
@@ -46,6 +53,15 @@ export function modulesFromProjectSnapshot(snapshot: { modules: readonly LockedS
     const fileName = item.entry.moduleId + ".mjs";
     const manifestName = item.entry.moduleId + ".manifest.json";
     if (!ownedName(fileName) || !ownedName(manifestName)) throw new Error("Export module file name is invalid.");
+    const resources: ExportResource[] = [];
+    for (const file of item.files) {
+      if (file.path === "module.mjs" || file.path === "manifest.json") continue;
+      resources.push({
+        fileName: resourceName(item.entry.moduleId, file.path),
+        packagePath: file.path,
+        bytes: file.bytes,
+      });
+    }
     return {
       moduleId: item.entry.moduleId,
       version: item.entry.version,
@@ -53,6 +69,7 @@ export function modulesFromProjectSnapshot(snapshot: { modules: readonly LockedS
       source: item.artifactBytes,
       manifest,
       manifestName,
+      ...(resources.length > 0 ? { resources } : {}),
     };
   });
 }
@@ -111,6 +128,13 @@ export async function writeGameExport(
   for (const item of spec.modules) {
     if (item.fileName) taken.add(item.fileName);
     if (item.manifestName) taken.add(item.manifestName);
+    for (const resource of item.resources ?? []) {
+      if (!ownedName(resource.fileName) || taken.has(resource.fileName)) throw new Error("Export resource name is invalid: " + resource.packagePath);
+      if (!(resource.bytes instanceof Uint8Array) || resource.bytes.byteLength < 1 || resource.bytes.byteLength > 2 * 1024 * 1024) {
+        throw new Error("Export will not omit package resource " + resource.packagePath + " and its bytes are not usable.");
+      }
+      taken.add(resource.fileName);
+    }
   }
   for (const document of documents) {
     if (!document || !ownedName(document.name) || taken.has(document.name)) throw new Error("Export document name is invalid.");
@@ -208,12 +232,15 @@ async function buildInto(
     entry: string;
     runtime: string;
     note: string;
+    execution: "trusted-in-process";
     actions?: string[];
     interactive?: boolean;
+    resources?: { moduleId: string; path: string; file: string }[];
   } = {
     format: FORMAT,
     name: spec.name,
     version: "1.0.0",
+    execution: "trusted-in-process",
     modules: spec.modules.map((item) => {
       if (item.role === "platform") return { moduleId: item.moduleId, version: item.version, role: "platform" as const };
       if (!item.fileName) return { moduleId: item.moduleId, version: item.version };
@@ -227,8 +254,14 @@ async function buildInto(
     }),
     entry: "player.mjs",
     runtime: "node22",
-    note: "Run with Node 22: node player.mjs. This folder does not open the authoring workspace. It is not a Windows executable and it does not include Node.",
+    note: "node player.mjs needs Node 22 and is not a Windows executable. CGP Player opens this folder with --export, or the desktop build opens it with --play. Neither opens the studio. Package JavaScript runs only after Run, in-process, and is not a sandbox.",
   };
+  const resources = spec.modules.flatMap((item) => (item.resources ?? []).map((resource) => ({
+    moduleId: item.moduleId,
+    path: resource.packagePath,
+    file: resource.fileName,
+  })));
+  if (resources.length > 0) identity.resources = resources;
   if (spec.actions) identity.actions = spec.actions;
   if (spec.interactive === true) identity.interactive = true;
   writeFileSync(join(directory, "cgp-export.json"), JSON.stringify(identity, null, 2) + "\n");
@@ -236,6 +269,7 @@ async function buildInto(
   for (const item of spec.modules) {
     if (item.source && item.fileName) writeFileSync(join(directory, item.fileName), item.source);
     if (item.manifest && item.manifestName) writeFileSync(join(directory, item.manifestName), item.manifest);
+    for (const resource of item.resources ?? []) writeFileSync(join(directory, resource.fileName), resource.bytes);
   }
   for (const document of spec.documents ?? []) writeFileSync(join(directory, document.name), document.bytes);
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -254,7 +288,11 @@ async function buildInto(
     "cgp-export.json",
     "scene.json",
     "player.mjs",
-    ...spec.modules.flatMap((item) => [item.fileName, item.manifestName].filter((name): name is string => typeof name === "string")),
+    ...spec.modules.flatMap((item) => [
+      item.fileName,
+      item.manifestName,
+      ...(item.resources ?? []).map((resource) => resource.fileName),
+    ].filter((name): name is string => typeof name === "string")),
     ...(spec.documents ?? []).map((document) => document.name),
   ];
   const files: Record<string, string> = {};
@@ -270,7 +308,7 @@ function verifyExport(directory: string): void {
   };
   if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) throw new Error("Export integrity record is invalid.");
   const names = Object.keys(integrity.files);
-  if (names.length < 3 || names.length > 32) throw new Error("Export integrity record is invalid.");
+  if (names.length < 3 || names.length > 96) throw new Error("Export integrity record is invalid.");
   for (const name of names) {
     if (!ownedName(name)) throw new Error("Export integrity names a file this export does not own.");
     const bytes = readFileSync(join(directory, name));
@@ -314,6 +352,15 @@ type Journal = {
   committed?: boolean;
   ops: { op: "backup" | "publish"; name: string; replaced?: boolean }[];
 };
+
+function resourceName(moduleId: string, packagePath: string): string {
+  if (packagePath.length < 1 || packagePath.includes("/") || packagePath.includes("\\") || packagePath.includes("..")) {
+    throw new Error("Export will not omit nested package resource " + packagePath + " and this format cannot place it.");
+  }
+  const fileName = moduleId + "." + packagePath;
+  if (!ownedName(fileName)) throw new Error("Export resource name is invalid: " + packagePath);
+  return fileName;
+}
 
 function ownedName(name: string): boolean {
   return name === "export-integrity.json" || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);

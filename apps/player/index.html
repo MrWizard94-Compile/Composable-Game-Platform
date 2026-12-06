@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CGP Player</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #0b1220; color: #e5edf6; font: 15px/1.4 "Segoe UI", sans-serif; }
+    header, footer { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 12px 16px; }
+    h1 { font-size: 16px; margin: 0; letter-spacing: 0.04em; }
+    #trust { color: #efb267; font-size: 13px; }
+    main { display: grid; justify-items: center; gap: 12px; padding: 0 16px 16px; }
+    canvas { background: #101b2b; border: 1px solid #24344a; max-width: 100%; }
+    #status, #audio { margin: 0; min-height: 1.4em; }
+    button { background: #15253a; color: #e5edf6; border: 1px solid #34506e; border-radius: 4px; padding: 8px 12px; }
+    button:disabled { opacity: 0.45; }
+    #run { background: #3f5c48; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title">CGP Player</h1>
+    <p id="trust">Checking the export.</p>
+  </header>
+  <main>
+    <canvas id="board" width="640" height="360" tabindex="0" aria-label="Game frame"></canvas>
+    <p id="status">Nothing has been imported.</p>
+    <p id="audio">No tone yet.</p>
+    <div>
+      <button id="run" type="button">Run</button>
+      <button id="pause" type="button">Pause</button>
+      <button id="resume" type="button">Resume</button>
+      <button id="restart" type="button">Restart</button>
+      <button id="save" type="button">Save</button>
+      <button id="restore" type="button">Restore</button>
+      <button id="stop" type="button">Stop</button>
+      <button id="poll" type="button">Poll gamepad</button>
+    </div>
+  </main>
+  <script src="./page.js"></script>
+</body>
+</html>

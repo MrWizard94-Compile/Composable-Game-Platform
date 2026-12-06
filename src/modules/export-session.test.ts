@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { emptyScene } from "./scene.ts";
 import { runExportSession } from "./export-session.ts";
+import { sealExport } from "./player-fixture.ts";
 
 const manifest = {
   moduleId: "org.example.range",
@@ -62,6 +63,7 @@ test("a file-backed export plays an outside module through win, fail, and restar
       ],
       actions: ["step", "east", "fail", "restart", "step"],
     }) + "\n");
+    sealExport(root);
     const row = JSON.parse(await runExportSession(root)) as { name: string; detail: string; modules: string[]; steps: string[] };
     assert.equal(row.name, "Range");
     assert.deepEqual(row.modules, ["org.cgp.runtime-shell", "org.example.range"]);
@@ -86,6 +88,7 @@ test("an export without module files still steps the recorded scene modules once
         { moduleId: "org.cgp.scene-stage", version: "1.0.0" },
       ],
     }) + "\n");
+    sealExport(root);
     const row = JSON.parse(await runExportSession(root)) as { detail: string; modules: string[] };
     assert.match(row.detail, /Tick 1/);
     assert.equal(row.modules.includes("org.cgp.scene-stage"), true);
@@ -111,6 +114,7 @@ test("a package executable keeps its manifest in a separate file", async () => {
       ],
       actions: ["step", "east"],
     }) + "\n");
+    sealExport(root);
     const row = JSON.parse(await runExportSession(root)) as { modules: string[]; detail: string };
     assert.deepEqual(row.modules, ["org.cgp.runtime-shell", "org.example.range"]);
     assert.match(row.detail, /Win/);
@@ -123,6 +127,8 @@ test("a package executable keeps its manifest in a separate file", async () => {
       ],
       actions: ["step"],
     }) + "\n");
+    await assert.rejects(() => runExportSession(root), /hash does not match/);
+    sealExport(root);
     await assert.rejects(() => runExportSession(root), /Package executables do not embed one/);
   } finally {
     rmSync(root, { recursive: true, force: true });

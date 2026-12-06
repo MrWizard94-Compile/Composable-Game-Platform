@@ -146,29 +146,65 @@ async function readStoreManifest(storeDirectory: string, moduleId: string, versi
   }
   return { resolved, manifest: checked.manifest };
 }
-async function runtimeShellPin(storeDirectory: string, moduleId: string, version: string): Promise<{ moduleId: string; version: string }[]> {
+type Pin = { moduleId: string; version: string };
+
+async function compositionPins(storeDirectory: string, moduleId: string, version: string, current: readonly Pin[]): Promise<Pin[]> {
   const selected = await readStoreManifest(storeDirectory, moduleId, version);
-  const requirement = selected.manifest.requires.find((item) => item.capability === "runtime.shell" && !item.optional);
-  const pins: { moduleId: string; version: string }[] = [];
-  if (requirement) {
-    const catalog = readLocalCatalog(storeDirectory);
-    const matches: { moduleId: string; version: string }[] = [];
-    for (const entry of catalog.entries) {
+  const selectedCaps = new Set(selected.manifest.provides.map((item) => item.capability));
+  const kept: Pin[] = [];
+  for (const pin of current) {
+    if (pin.moduleId === moduleId) continue;
+    const existing = await readStoreManifest(storeDirectory, pin.moduleId, pin.version);
+    if (existing.manifest.provides.some((item) => selectedCaps.has(item.capability))) continue;
+    kept.push({ moduleId: pin.moduleId, version: pin.version });
+  }
+  const pins: Pin[] = [...kept];
+  for (const requirement of selected.manifest.requires) {
+    if (requirement.optional) continue;
+    const satisfied = await pinsProviding(storeDirectory, [...pins, { moduleId, version }], requirement.capability, requirement.version);
+    if (satisfied.length === 1) continue;
+    if (satisfied.length > 1) {
+      throw new Error("Capability " + requirement.capability + " is provided by more than one selected package: " + satisfied.join(", ") + ". The project will not choose one.");
+    }
+    const matches: Pin[] = [];
+    for (const entry of readLocalCatalog(storeDirectory).entries) {
       if (requirement.moduleId && entry.moduleId !== requirement.moduleId) continue;
       const candidate = await readStoreManifest(storeDirectory, entry.moduleId, entry.version);
-      const provided = candidate.manifest.provides.some((item) => item.capability === "runtime.shell" && satisfies(item.version, requirement.version));
+      const provided = candidate.manifest.provides.some((item) => item.capability === requirement.capability && satisfies(item.version, requirement.version));
       if (provided) matches.push({ moduleId: entry.moduleId, version: entry.version });
     }
     if (matches.length !== 1) {
       const listed = matches.map((item) => item.moduleId + "@" + item.version).join(", ") || "none";
-      throw new Error("The project needs exactly one installed package that provides runtime.shell " + requirement.version + ". Found: " + listed + ". This preview will not use the bundled shell.");
+      throw new Error("The project needs exactly one installed package that provides " + requirement.capability + " " + requirement.version + ". Found: " + listed + ".");
     }
-    const shell = matches[0];
-    if (!shell) throw new Error("The project needs an installed runtime shell.");
-    if (shell.moduleId !== moduleId || shell.version !== version) pins.push(shell);
+    const match = matches[0];
+    if (!match || match.moduleId === moduleId) continue;
+    if (!pins.some((item) => item.moduleId === match.moduleId)) pins.push(match);
   }
   pins.push({ moduleId, version });
+  const claimed = new Map<string, string>();
+  for (const pin of pins) {
+    const row = pin.moduleId === moduleId && pin.version === version ? selected : await readStoreManifest(storeDirectory, pin.moduleId, pin.version);
+    for (const cap of row.manifest.provides) {
+      const label = pin.moduleId + "@" + pin.version;
+      const prior = claimed.get(cap.capability);
+      if (prior) throw new Error("Capability " + cap.capability + " is provided by both " + prior + " and " + label + ". The project will not choose one.");
+      claimed.set(cap.capability, label);
+    }
+  }
+  pins.sort((left, right) => left.moduleId < right.moduleId ? -1 : left.moduleId > right.moduleId ? 1 : left.version < right.version ? -1 : left.version > right.version ? 1 : 0);
   return pins;
+}
+
+async function pinsProviding(storeDirectory: string, pins: readonly Pin[], capability: string, range: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const pin of pins) {
+    const row = await readStoreManifest(storeDirectory, pin.moduleId, pin.version);
+    if (row.manifest.provides.some((item) => item.capability === capability && satisfies(item.version, range))) {
+      found.push(pin.moduleId + "@" + pin.version);
+    }
+  }
+  return found;
 }
 function writeLock(path: string, content: string, mode: "create" | "update"): void {
   const parent = dirname(path);
@@ -510,22 +546,34 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           if (typeof moduleId !== "string" || !isModuleId(moduleId) || typeof version !== "string" || version.length < 1 || version.length > 32) {
             throw new Error("Installed provider pin is invalid.");
           }
-          const pins = await runtimeShellPin(config.storeDirectory, moduleId, version);
+          const current = existsSync(config.profilePath) ? projectProfile(config).modules : [];
           let profileId = "org.cgp.studio-project";
           let name = "Studio Project";
           let description: string | undefined;
           if (existsSync(config.profilePath)) {
-            const current = projectProfile(config);
-            profileId = current.profileId;
-            name = current.name;
-            description = current.description;
+            const open = projectProfile(config);
+            profileId = open.profileId;
+            name = open.name;
+            description = open.description;
           }
+          const pins = await compositionPins(config.storeDirectory, moduleId, version, current);
           const profile = { profileId, name, ...(description ? { description } : {}), modules: pins };
           const checked = validateProfile(profile);
           if (!checked.ok) throw new Error("Project profile validation failed: " + checked.errors.map((item) => item.message).join("; "));
-          writeLock(config.profilePath, JSON.stringify(checked.profile, null, 2) + "\n", existsSync(config.profilePath) ? "update" : "create");
           const lock = await createProjectLock(config.storeDirectory, checked.profile);
-          writeLock(config.lockPath, JSON.stringify(lock, null, 2) + "\n", existsSync(config.lockPath) ? "update" : "create");
+          const profileExisted = existsSync(config.profilePath);
+          const previousProfile = profileExisted ? readFileSync(config.profilePath, "utf8") : undefined;
+          try {
+            writeLock(config.profilePath, JSON.stringify(checked.profile, null, 2) + "\n", profileExisted ? "update" : "create");
+            writeLock(config.lockPath, JSON.stringify(lock, null, 2) + "\n", existsSync(config.lockPath) ? "update" : "create");
+          } catch (error) {
+            if (previousProfile !== undefined) writeLock(config.profilePath, previousProfile, "update");
+            else if (existsSync(config.profilePath)) {
+              const info = lstatSync(config.profilePath);
+              if (!info.isSymbolicLink() && info.isFile()) unlinkSync(config.profilePath);
+            }
+            throw error;
+          }
           json(response, 200, {
             ok: true,
             profileId: lock.profileId,

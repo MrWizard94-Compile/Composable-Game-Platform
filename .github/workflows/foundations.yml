@@ -116,12 +116,23 @@ jobs:
       - name: Open the CGP desktop window
         shell: bash
         run: npm run desktop:check
+      - name: Open the CGP player window
+        if: runner.os == 'Linux'
+        shell: bash
+        run: npm run player:check
       - name: Upload the desktop screenshot
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: desktop-window-${{ runner.os }}
           path: dist/desktop-evidence/
+          if-no-files-found: ignore
+      - name: Upload the player screenshot
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: player-window-Linux
+          path: dist/player-evidence/
           if-no-files-found: ignore
 
   desktop-pack:

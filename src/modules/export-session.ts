@@ -5,36 +5,25 @@
  * The runtime shell is the public slot owner and is not a game.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { IN_PROCESS_POLICY } from "../foundations/backend.ts";
 import { callService } from "../foundations/dispatch.ts";
 import { compose, type ModuleImplementation, type ModulePackage } from "../foundations/host.ts";
+import { inspectExport, type ExportModuleRecord } from "./export-gate.ts";
 import { packagesFor } from "./registry.ts";
-import { sceneError, type SceneDocument } from "./scene.ts";
 
-type ExportModule = { moduleId?: string; version?: string; file?: string; manifest?: string; role?: string; artifactDigest?: string };
+type ExportModule = ExportModuleRecord;
 
 export async function runExportSession(root: string, actions?: readonly string[]): Promise<string> {
-  const directory = resolve(root);
-  verifyIntegrityIfPresent(directory);
-  const spec = JSON.parse(readFileSync(resolve(directory, "cgp-export.json"), "utf8")) as {
-    name?: string;
-    modules?: ExportModule[];
-    actions?: unknown;
-    interactive?: boolean;
-  };
-  const scene = JSON.parse(readFileSync(resolve(directory, "scene.json"), "utf8")) as SceneDocument;
-  const problem = sceneError(scene);
-  if (problem) throw new Error(problem);
-  const modules = Array.isArray(spec.modules) ? spec.modules : [];
-  const planned = actions ?? recordedActions(spec.actions);
-  const packages = await loadPackages(directory, modules);
+  const inspected = inspectExport(root);
+  const planned = actions ?? inspected.actions ?? ["step"];
+  const packages = await loadPackages(inspected.root, inspected.modules);
   const steps: string[] = [];
-  const composition = await compose(packages, { policy: IN_PROCESS_POLICY, profileName: spec.name ?? "export" });
+  const composition = await compose(packages, { policy: IN_PROCESS_POLICY, profileName: inspected.name });
   try {
-    const seeded = await callService(composition, "runtime.seed", { scene });
+    const seeded = await callService(composition, "runtime.seed", { scene: inspected.scene });
     if (!seeded.ok) throw new Error(seeded.reason ?? "Export seed failed.");
     for (const action of planned) {
       if (action === "quit") {
@@ -42,7 +31,7 @@ export async function runExportSession(root: string, actions?: readonly string[]
         break;
       }
       if (action === "restart") {
-        const again = await callService(composition, "runtime.seed", { scene });
+        const again = await callService(composition, "runtime.seed", { scene: inspected.scene });
         if (!again.ok) throw new Error(again.reason ?? "Export restart failed.");
         steps.push("restart");
         continue;
@@ -58,14 +47,11 @@ export async function runExportSession(root: string, actions?: readonly string[]
     const manifest = item.manifest as { moduleId?: string };
     return typeof manifest.moduleId === "string" ? manifest.moduleId : "";
   });
-  return JSON.stringify({ name: spec.name ?? "export", detail: steps.at(-1) ?? "", modules: ids, steps });
+  return JSON.stringify({ name: inspected.name, detail: steps.at(-1) ?? "", modules: ids, steps });
 }
 
-function recordedActions(value: unknown): string[] {
-  if (Array.isArray(value) && value.length > 0 && value.length <= 16 && value.every((item) => typeof item === "string" && /^[a-z][a-z0-9-]{0,24}$/.test(item))) {
-    return value;
-  }
-  return ["step"];
+export async function loadExportPackages(inspected: { root: string; modules: ExportModule[] }): Promise<ModulePackage[]> {
+  return loadPackages(inspected.root, inspected.modules);
 }
 
 async function loadPackages(root: string, modules: ExportModule[]): Promise<ModulePackage[]> {
@@ -126,24 +112,6 @@ function readExportManifest(root: string, item: ExportModule, embedded: unknown)
     }
   }
   return parsed;
-}
-
-function verifyIntegrityIfPresent(root: string): void {
-  const path = resolve(root, "export-integrity.json");
-  if (!existsSync(path)) return;
-  const integrity = JSON.parse(readFileSync(path, "utf8")) as { format?: string; files?: Record<string, string> };
-  if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) throw new Error("Export integrity record is invalid.");
-  const names = Object.keys(integrity.files);
-  if (names.length < 3 || names.length > 32) throw new Error("Export integrity record is invalid.");
-  for (const name of names) {
-    if (name !== "export-integrity.json" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
-      throw new Error("Export integrity names a file this export does not own.");
-    }
-    const full = resolve(root, name);
-    assertInside(root, full);
-    const digest = createHash("sha256").update(readFileSync(full)).digest("hex");
-    if (digest !== integrity.files[name]) throw new Error("Export file hash does not match: " + name);
-  }
 }
 
 function assertInside(root: string, full: string): void {

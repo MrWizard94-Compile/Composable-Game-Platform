@@ -9,8 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildReleasePackage } from "../src/packages/release-pipeline.ts";
 import { registerStagedPackage } from "../src/packages/local-store.ts";
 import { createProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
+import { computeArtifactDigest } from "../src/packages/package-format.ts";
 import { emptyScene } from "../src/modules/scene.ts";
-import { writeGameExport } from "./write-export.ts";
+import { modulesFromProjectSnapshot, writeGameExport } from "./write-export.ts";
 
 const modules = [
   { moduleId: "org.cgp.runtime-shell", version: "1.0.0" },
@@ -502,4 +503,44 @@ function thaw(directory: string): void {
     try { chmodSync(path, entry.isDirectory() ? 0o755 : 0o644); } catch { /* already writable */ }
   }
 }
+
+test("a locked export keeps a flat package resource and refuses a nested one", () => {
+  const artifact = new Uint8Array([1, 2, 3, 4]);
+  const kept = modulesFromProjectSnapshot({
+    modules: [{
+      entry: {
+        moduleId: "org.example.range",
+        version: "1.0.0",
+        artifactDigest: computeArtifactDigest(artifact),
+        runtime: "javascript-esm",
+      },
+      manifest: { provides: [{ capability: "runtime.shell" }] },
+      artifactBytes: artifact,
+      files: [
+        { path: "module.mjs", bytes: artifact },
+        { path: "manifest.json", bytes: new TextEncoder().encode("{}\n") },
+        { path: "authoring.json", bytes: new TextEncoder().encode("{\"format\":\"cgp.authoring/1\"}\n") },
+      ],
+    }],
+  });
+  assert.equal(kept[0]?.resources?.[0]?.fileName, "org.example.range.authoring.json");
+  assert.throws(() => modulesFromProjectSnapshot({
+    modules: [{
+      entry: {
+        moduleId: "org.example.range",
+        version: "1.0.0",
+        artifactDigest: computeArtifactDigest(artifact),
+        runtime: "javascript-esm",
+      },
+      manifest: { provides: [{ capability: "runtime.shell" }] },
+      artifactBytes: artifact,
+      files: [
+        { path: "module.mjs", bytes: artifact },
+        { path: "manifest.json", bytes: new TextEncoder().encode("{}\n") },
+        { path: "art/sprite.png", bytes: new Uint8Array([9]) },
+      ],
+    }],
+  }), /nested package resource/);
+});
+
 
