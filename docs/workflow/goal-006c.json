@@ -1,0 +1,102 @@
+{
+  "schema": 2,
+  "publication_mode": "git",
+  "invocation": "CGP goal 006B after Foundations run 47552220977",
+  "law_sha": "087717b0f06d01fc41cdf01b18490817964e24f2",
+  "scope": "Correct the Windows packaging metadata check that failed on 98c49c5, keep export replacement from discarding unowned files, and make the Ubuntu job run npm test. Do not treat that source change as a Windows smoke, install, or release.",
+  "candidate": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8",
+  "claim": "partial",
+  "stages": [
+    {"stage": 1, "status": "done", "reason": "This call froze skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2. No amendment was started.", "evidence": ["e-freeze"]},
+    {"stage": 2, "status": "done", "reason": "HEAD before this change was 98c49c5. Foundations run 47552220977 passed the three native desktop window jobs and failed the portable pack before smoke.", "evidence": ["e-base"]},
+    {"stage": 3, "status": "done", "reason": "electron-builder 26 writes productName into FileDescription and ProductName. The failed check searched for the npm description. Signing was skipped. The Ubuntu test step omitted scripts/write-export.test.ts. upload-artifact@v4 produced the Node.js 20 warning.", "evidence": ["e-cause"]},
+    {"stage": 4, "status": "done", "reason": "Read VERSIONINFO and icon resources. Keep FileDescription as CGP. Put the long description in LegalCopyright. Do not sign. Require an explicit replace of integrity-owned export files. Run npm test in CI. Move upload-artifact to v6. Smoke and NSIS install stay gated and unproven.", "evidence": ["e-design"]},
+    {"stage": 5, "status": "done", "reason": "scripts/pe-version.ts reads the PE. The export API replaces CGP-owned files only after replaceOwned is true. The studio asks before replacing an existing folder.", "evidence": ["e-source"]},
+    {"stage": 6, "status": "done", "reason": "npm test exited 0 with 332 passed and 0 failed. npx tsc -p tsconfig.foundations.json --noEmit exited 0. No Windows executable was built here.", "evidence": ["e-tests"]},
+    {"stage": 7, "status": "done", "reason": "The 98c49c5 window passes are real and do not close packaging. This commit's portable smoke, NSIS sequence, and upload-artifact@v6 runtime are not observed.", "evidence": ["e-review"]},
+    {"stage": 8, "status": "done", "reason": "docs/acceptance.md records the three window passes and the portable metadata failure on 98c49c5, and leaves the new Windows checks open.", "evidence": ["e-matrix"]},
+    {"stage": 9, "status": "done", "reason": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8 was pushed to origin/main. Its Foundations run was not observed. No prerelease was created.", "evidence": ["e-auth", "e-publish"]},
+    {"stage": 10, "status": "done", "reason": "No constitutional amendment was accepted. 7.5.2 governed the call.", "evidence": ["e-freeze"]}
+  ],
+  "acceptance": [
+    {"id": "desktop-windows-98c49c5", "criterion": "Linux, Windows, and macOS desktop window jobs pass on 98c49c5.", "status": "open", "required_evidence": ["runtime"], "evidence": ["e-ci"]},
+    {"id": "windows-metadata", "criterion": "The produced CGP.exe is x64 and its VERSIONINFO FileDescription, ProductName, CompanyName, LegalCopyright, file version, and product version match the CGP contract, and an icon resource contains the CGP icon bytes.", "status": "open", "required_evidence": ["package"], "evidence": []},
+    {"id": "portable-smoke", "criterion": "CGP-portable.exe writes smoke.json ok true only after startup, window behavior, and shutdown, without CGP_DESKTOP_NO_SANDBOX.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "nsis-install", "criterion": "CGP-setup.exe installs, the installed CGP.exe launches, and the uninstaller removes CGP.exe.", "status": "open", "required_evidence": ["install"], "evidence": []},
+    {"id": "local-pe-parser", "criterion": "The PE reader accepts a resedit VERSIONINFO whose FileDescription is CGP and rejects an executable with no resource section.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-tests"]},
+    {"id": "local-export-ownership", "criterion": "A failed export leaves the previous player runnable, a live lock is not deleted, and an unlisted user file stays.", "status": "pass", "required_evidence": ["runtime"], "evidence": ["e-tests"]},
+    {"id": "remote-export-tests", "criterion": "The Ubuntu foundations job executes scripts/write-export.test.ts through npm test.", "status": "open", "required_evidence": ["runtime"], "evidence": []},
+    {"id": "upload-artifact-node", "criterion": "The Windows pack job no longer warns that actions/upload-artifact targets Node.js 20.", "status": "open", "required_evidence": ["runtime"], "evidence": ["e-ci"]}
+  ],
+  "section0": [
+    {"item": 1, "status": "open", "reason": "The Windows executable metadata, portable smoke, and NSIS install were not observed. Independent provider discovery and a standalone game window remain open.", "evidence": []},
+    {"item": 2, "status": "pass", "reason": "npm test and tsc ran on this commit with the lockfile already installed. Node is 22.", "evidence": ["e-tests"]},
+    {"item": 3, "status": "pass", "reason": "npm test reported 332 passed and 0 failed. tsc reported no errors. Windows packaging was not part of that run.", "evidence": ["e-tests"]},
+    {"item": 4, "status": "pass", "reason": "Export failure injection, the live lock, the user-file collision, and the resedit VERSIONINFO fixture passed. They are not a launch of CGP.exe.", "evidence": ["e-tests"]},
+    {"item": 5, "status": "pass", "reason": "docs/acceptance.md and docs/desktop.md say FileDescription is the product name and that run 47552220977 did not smoke the portable executable.", "evidence": ["e-matrix"]},
+    {"item": 6, "status": "pass", "reason": "Packaged smoke still does not set CGP_DESKTOP_NO_SANDBOX. Replacement of an existing export requires replaceOwned. Unlisted files are not deleted.", "evidence": ["e-source"]},
+    {"item": 7, "status": "na", "reason": "No performance budget was claimed.", "evidence": []},
+    {"item": 8, "status": "pass", "reason": "The pack still uses Electron 45.6.1 and does not disable resource editing. Binaries stay unsigned.", "evidence": ["e-source"]},
+    {"item": 9, "status": "open", "reason": "The source commit is on origin/main. The Windows package, checksums, and prerelease for this commit were not produced.", "evidence": []},
+    {"item": 10, "status": "pass", "reason": "No purchase and no license change.", "evidence": ["e-source"]},
+    {"item": 11, "status": "pass", "reason": "No dependency was added. resedit was already installed through electron-builder and is used only by the parser test.", "evidence": ["e-source"]},
+    {"item": 12, "status": "na", "reason": "No new invention.", "evidence": []},
+    {"item": 13, "status": "na", "reason": "One integrator.", "evidence": []},
+    {"item": 14, "status": "pass", "reason": "The matrix names the open Windows jobs and says a Linux test run does not close them.", "evidence": ["e-matrix"]},
+    {"item": 15, "status": "pass", "reason": "Self-audit is in self_audit.", "evidence": ["e-audit"]}
+  ],
+  "evidence": [
+    {"id": "e-freeze", "kind": "source", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "Agents-Constitution HEAD 087717b0f06d01fc41cdf01b18490817964e24f2 is skill 7.5.2. /tmp/const-freeze matched that commit."},
+    {"id": "e-base", "kind": "source", "subject": "98c49c55b8b4766dc21d87ede1ae171b6edfc117", "reference": "Parent commit. It recorded the desktop jobs for 8b1a3fb and 9c1b816."},
+    {"id": "e-ci", "kind": "runtime", "subject": "98c49c55b8b4766dc21d87ede1ae171b6edfc117", "reference": "Foundations run 47552220977. Desktop jobs 145774270230, 145774270273, and 145774270301 passed. Portable job 145774270200 failed on the UTF-16 description string after signing was skipped. The log warned that actions/upload-artifact@v4 targets Node.js 20. Smoke did not start."},
+    {"id": "e-cause", "kind": "analysis", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "app-builder-lib winPackager.js sets FileDescription and ProductName from productName and LegalCopyright from config.copyright. upload-artifact action.yml at v6 uses node24. v4 was the warning on job 145774270200."},
+    {"id": "e-design", "kind": "analysis", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "The check requires x64, FileDescription CGP, ProductName CGP, the company, the copyright string, versions 0.5.0 or 0.5.0.0, a group icon, and icon image bytes. It is not a signature check."},
+    {"id": "e-source", "kind": "source", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "scripts/pe-version.ts, scripts/pack-desktop.ts, scripts/install-desktop.ts, scripts/write-export.ts, scripts/console-api.ts, apps/console/main.ts, and .github/workflows/foundations.yml."},
+    {"id": "e-tests", "kind": "runtime", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "npm test exited 0: 332 passed, 0 failed, 0 skipped. That command included scripts/write-export.test.ts and scripts/pe-version.test.ts. npx tsc -p tsconfig.foundations.json --noEmit exited 0. This was Linux, not a Windows pack."},
+    {"id": "e-review", "kind": "review", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "Window passes on 98c49c5 stay historical. This commit does not contain a CGP.exe observation, a smoke.json, or an install-result.json."},
+    {"id": "e-matrix", "kind": "review", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "docs/acceptance.md G005-desktop records the three window passes and the portable failure. G006-win-meta, G006-smoke, G006-install, and G006-ci-tests are open."},
+    {"id": "e-auth", "kind": "authorization", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "The director authorized the packaging correction on main. No feature branch and no force-push."},
+    {"id": "e-publish", "kind": "publication", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/a60f2eaa4e6a77db2b91153d69ed71834b313ed8"},
+    {"id": "e-audit", "kind": "review", "subject": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8", "reference": "The self-audit lists only commands that were run. Checker exit 0 is not those commands."}
+  ],
+  "evolution": {"status": "unstarted", "evidence": ["e-freeze"]},
+  "publication": {
+    "initial_sha": "98c49c55b8b4766dc21d87ede1ae171b6edfc117",
+    "remote_sha": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8",
+    "commit_sha": "a60f2eaa4e6a77db2b91153d69ed71834b313ed8",
+    "branch": "main",
+    "commit_url": "https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/a60f2eaa4e6a77db2b91153d69ed71834b313ed8",
+    "changed_files": [
+      ".github/workflows/foundations.yml",
+      "apps/console/main.ts",
+      "docs/acceptance.md",
+      "docs/desktop.md",
+      "package.json",
+      "scripts/console-api.ts",
+      "scripts/install-desktop.ts",
+      "scripts/pack-desktop.ts",
+      "scripts/pe-version.test.ts",
+      "scripts/pe-version.ts",
+      "scripts/smoke-desktop.ts",
+      "scripts/write-export.test.ts",
+      "scripts/write-export.ts",
+      "tsconfig.foundations.json"
+    ],
+    "open_pull_requests": 0
+  },
+  "self_audit": [
+    "Frozen law is skill 7.5.2 at 087717b0f06d01fc41cdf01b18490817964e24f2.",
+    "Run 47552220977 was observed. Three desktop window jobs passed. Portable job 145774270200 failed before smoke.",
+    "npm test on a60f2ea passed 332 tests. tsc exited 0. No CGP.exe was produced.",
+    "The resedit fixture test is not a Windows resource edit of the packaged executable.",
+    "upload-artifact@v6 is in the workflow and has not been observed in a run.",
+    "Export replacement still needs a later remote run of scripts/write-export.test.ts.",
+    "No prerelease was published. Goal 006 is not done."
+  ],
+  "remaining": [
+    "Read the Foundations run for a60f2ea. Do not mark metadata, smoke, or install passed from this Linux checkout.",
+    "If the icon bytes are not inside the RT_ICON payload, keep the failure and inspect the resource. Do not drop the check.",
+    "Confirm the Node.js 20 upload warning is absent only from that run's log.",
+    "Independent provider discovery and the standalone player are still open."
+  ]
+}
