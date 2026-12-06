@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isModuleId } from "../src/foundations/manifest.ts";
@@ -10,6 +10,9 @@ export type ExportModule = { moduleId: string; version: string };
 export type ExportFailpoint = "after-stage" | "after-move-aside";
 
 export type ExportWriteOptions = {
+  /** Replace files named by the previous export's integrity record. Unlisted files stay. */
+  replaceOwned?: boolean;
+  /** Same as replaceOwned. It does not authorize deleting unlisted user files. */
   overwrite?: boolean;
   failpoint?: ExportFailpoint;
 };
@@ -39,34 +42,51 @@ export async function writeGameExport(
   if (parentKind === "missing") throw new Error("Export destination parent does not exist.");
   if (parentKind !== "dir") throw new Error("Export destination parent is not a real directory.");
   recover(parent, name, dest);
-  cleanupStale(parent, name);
+  const replace = options.replaceOwned === true || options.overwrite === true;
   const existing = classify(dest);
-  if (existing === "symlink" || existing === "other") throw new Error("Export path is not a real directory.");
-  if (existing === "dir") {
-    if (!isExportDir(dest)) throw new Error("Export destination is not an existing CGP export. Refusing to delete it.");
-    if (options.overwrite !== true) throw new Error("Export destination already exists. Pass overwrite to replace that CGP export.");
-  }
+  if (existing !== "missing" && existing !== "dir") throw new Error("Export path is not a real directory.");
+  if (existing === "dir" && !replace) throw new Error("Export destination already exists. Pass overwrite to replace that CGP export.");
+  const token = randomBytes(8).toString("hex");
   const stage = join(parent, "." + name + ".cgp-staging-" + randomBytes(4).toString("hex"));
   const backup = join(parent, "." + name + ".cgp-backup");
-  mkdirSync(stage);
+  acquireLock(parent, name, stage, token);
   let movedAside = false;
   try {
+    mkdirSync(stage);
     await buildInto(stage, spec);
     verifyExport(stage);
     if (options.failpoint === "after-stage") throw new Error("Injected export failure after staging.");
-    if (existing === "dir") {
-      if (classify(backup) !== "missing") throw new Error("An export backup is already present.");
-      renameSync(dest, backup);
-      movedAside = true;
-      if (options.failpoint === "after-move-aside") throw new Error("Injected export failure after moving the previous export aside.");
+    if (existing === "missing") {
+      renameSync(stage, dest);
+      return;
     }
-    renameSync(stage, dest);
+    const owned = ownedFiles(dest);
+    if (!owned) throw new Error("Export destination has no verified integrity record. Refusing to delete it.");
+    const present = entriesOf(dest);
+    if (present.some((entry) => entry.kind === "symlink")) throw new Error("Export destination contains a symlink. Refusing to delete it.");
+    const foreign = present.filter((entry) => !owned.has(entry.name)).map((entry) => entry.name);
+    const staged = entriesOf(stage).map((entry) => entry.name);
+    for (const fileName of staged) {
+      if (foreign.includes(fileName)) throw new Error("A user file occupies an export path: " + fileName + ". Refusing to delete it.");
+    }
+    if (classify(backup) !== "missing") throw new Error("An export backup is already present.");
+    mkdirSync(backup);
+    for (const fileName of owned) {
+      const from = join(dest, fileName);
+      if (classify(from) === "missing") continue;
+      renameSync(from, join(backup, fileName));
+    }
+    movedAside = true;
+    if (options.failpoint === "after-move-aside") throw new Error("Injected export failure after moving the previous export aside.");
+    for (const fileName of staged) renameSync(join(stage, fileName), join(dest, fileName));
+    rmSync(stage, { recursive: true, force: true });
+    rmSync(backup, { recursive: true, force: true });
     movedAside = false;
-    if (classify(backup) === "dir") rmSync(backup, { recursive: true, force: true });
   } catch (error) {
-    if (classify(stage) !== "missing") rmSync(stage, { recursive: true, force: true });
-    if (movedAside && classify(dest) === "missing" && classify(backup) === "dir") renameSync(backup, dest);
+    restore(dest, stage, backup, movedAside);
     throw error;
+  } finally {
+    releaseLock(parent, name, token);
   }
 }
 
@@ -123,28 +143,119 @@ function verifyExport(directory: string): void {
   if (identity.format !== FORMAT || identity.entry !== "player.mjs") throw new Error("Export identity is invalid.");
 }
 
+function ownedFiles(directory: string): Set<string> | undefined {
+  if (classify(join(directory, "export-integrity.json")) !== "file") return undefined;
+  let integrity: { format?: string; files?: Record<string, string> };
+  try {
+    integrity = JSON.parse(readFileSync(join(directory, "export-integrity.json"), "utf8")) as { format?: string; files?: Record<string, string> };
+  } catch {
+    return undefined;
+  }
+  if (integrity.format !== "cgp.export-integrity/1" || !integrity.files) return undefined;
+  const names = Object.keys(integrity.files);
+  for (const name of names) {
+    if (name === "export-integrity.json" || name.includes("/") || name.includes("\\") || name.includes("\0")) return undefined;
+    const path = join(directory, name);
+    if (classify(path) !== "file") return undefined;
+    if (integrity.files[name] !== sha(readFileSync(path))) return undefined;
+  }
+  return new Set([...names, "export-integrity.json"]);
+}
+
 function recover(parent: string, name: string, dest: string): void {
   const backup = join(parent, "." + name + ".cgp-backup");
   const backupKind = classify(backup);
   if (backupKind === "missing") return;
-  if (backupKind !== "dir" || !isExportDir(backup)) throw new Error("Export backup is not a CGP export.");
+  if (backupKind !== "dir") throw new Error("Export backup is not a directory.");
   const destKind = classify(dest);
   if (destKind === "missing") {
+    if (!isExportDir(backup)) throw new Error("Export backup is not a CGP export.");
     renameSync(backup, dest);
     return;
   }
-  if (destKind === "dir" && isExportDir(dest)) {
-    rmSync(backup, { recursive: true, force: true });
-    return;
+  if (destKind !== "dir") throw new Error("Export destination is not a real directory, and a backup is waiting.");
+  for (const entry of readdirSync(backup)) {
+    const target = join(dest, entry);
+    if (classify(target) === "missing") renameSync(join(backup, entry), target);
   }
-  throw new Error("Export destination is not a CGP export, and a backup is waiting.");
+  if (ownedFiles(dest)) rmSync(backup, { recursive: true, force: true });
+  else throw new Error("Export backup is waiting and the destination integrity does not verify.");
 }
 
-function cleanupStale(parent: string, name: string): void {
+function restore(dest: string, stage: string, backup: string, movedAside: boolean): void {
+  if (!movedAside) {
+    if (classify(stage) !== "missing") rmSync(stage, { recursive: true, force: true });
+    return;
+  }
+  if (classify(stage) === "dir") {
+    for (const entry of readdirSync(stage)) {
+      const target = join(dest, entry);
+      if (classify(target) !== "missing" && classify(join(backup, entry)) !== "missing") rmSync(target, { force: true });
+    }
+    rmSync(stage, { recursive: true, force: true });
+  }
+  if (classify(backup) !== "dir") return;
+  for (const entry of readdirSync(backup)) {
+    const target = join(dest, entry);
+    if (classify(target) === "missing") renameSync(join(backup, entry), target);
+  }
+  rmSync(backup, { recursive: true, force: true });
+}
+
+type LockRow = { pid?: number; token?: string; stage?: string };
+
+function lockPath(parent: string, name: string): string {
+  return join(parent, "." + name + ".cgp-export.lock");
+}
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function acquireLock(parent: string, name: string, stage: string, token: string): void {
+  const path = lockPath(parent, name);
+  const body = JSON.stringify({ pid: process.pid, token, stage });
+  const claim = () => writeFileSync(path, body, { flag: "wx" });
+  try {
+    claim();
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  let row: LockRow;
+  try {
+    row = JSON.parse(readFileSync(path, "utf8")) as LockRow;
+  } catch {
+    throw new Error("Export lock is unreadable. Refusing to reclaim it.");
+  }
+  if (typeof row.pid !== "number" || pidAlive(row.pid)) throw new Error("Another export already owns this destination.");
+  const recorded = typeof row.stage === "string" ? resolve(row.stage) : "";
   const prefix = "." + name + ".cgp-staging-";
-  for (const entry of readdirSync(parent, { withFileTypes: true })) {
-    if (!entry.name.startsWith(prefix) || entry.isSymbolicLink() || !entry.isDirectory()) continue;
-    rmSync(join(parent, entry.name), { recursive: true, force: true });
+  if (recorded && dirname(recorded) === resolve(parent) && basename(recorded).startsWith(prefix) && classify(recorded) === "dir") {
+    rmSync(recorded, { recursive: true, force: true });
+  }
+  rmSync(path, { force: true });
+  try {
+    claim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another export already owns this destination.");
+    throw error;
+  }
+}
+
+function releaseLock(parent: string, name: string, token: string): void {
+  const path = lockPath(parent, name);
+  try {
+    const row = JSON.parse(readFileSync(path, "utf8")) as LockRow;
+    if (row.token === token) rmSync(path, { force: true });
+  } catch {
+    /* a missing lock must not hide the export result */
   }
 }
 
@@ -158,11 +269,19 @@ function isExportDir(directory: string): boolean {
   }
 }
 
-function classify(path: string): "missing" | "symlink" | "dir" | "other" {
+function entriesOf(directory: string): { name: string; kind: "file" | "dir" | "symlink" | "other" }[] {
+  return readdirSync(directory, { withFileTypes: true }).map((entry) => ({
+    name: entry.name,
+    kind: entry.isSymbolicLink() ? "symlink" : entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "other",
+  }));
+}
+
+function classify(path: string): "missing" | "symlink" | "dir" | "file" | "other" {
   try {
     const info = lstatSync(path);
     if (info.isSymbolicLink()) return "symlink";
     if (info.isDirectory()) return "dir";
+    if (info.isFile()) return "file";
     return "other";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";

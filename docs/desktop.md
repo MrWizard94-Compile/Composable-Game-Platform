@@ -33,27 +33,31 @@ On Linux without a display it uses `xvfb-run`. If `openbox` is on `PATH`, the ch
 
 Screenshots are written to `dist/desktop-evidence/studio-<platform>.png`. The Foundations workflow uploads that directory. The check deletes only its temporary user-data directory.
 
-The check in this checkout can open the window under Xvfb. Minimize and maximize are not a pass here unless a window manager is actually running. Foundations run `47551339691` on `8b1a3fb` passed the Linux and Windows desktop jobs. The macOS job failed because `maximize` did not arrive after the window had already been fitted to a 1024×677 work area. The portable pack failed its own esbuild path check before smoke. Those two results stay open. This is not a Windows installation.
+The check in this checkout can open the window under Xvfb. Minimize and maximize are not a pass here unless a window manager is actually running. Foundations run `47552220977` on `98c49c5` passed the Linux, Windows, and macOS desktop window jobs (`145774270230`, `145774270273`, `145774270301`). The portable job `145774270200` failed before smoke. The old check searched `CGP.exe` for the UTF-16 description `Composable Game Platform desktop shell`. electron-builder 26 writes the product name `CGP` into both `FileDescription` and `ProductName`. Signing was skipped. Smoke did not run. Those window passes do not close packaging.
 
 ## Windows package
 
 Packaging does not sign the executable. There is no purchase and no certificate. Resource editing writes the icon and version into the unpacked executable. That is not code signing. `build-provenance.json` labels the binaries unsigned.
 
+`FileDescription` and `ProductName` are `CGP`. `CompanyName` is `Wizard Productions AI Studio`. The long description is `LegalCopyright`, because this builder does not copy the npm description into `FileDescription`. File and product versions are `0.5.0` or `0.5.0.0`. The executable must be x64, must contain a group icon, and one icon resource must contain the CGP icon image bytes. `scripts/pe-version.ts` reads those resource fields. It does not check a signature.
+
 ```sh
 npm run desktop:pack
 ```
 
-On a Windows machine this writes `dist/desktop-pack/CGP-portable.exe`, `dist/desktop-pack/CGP-setup.exe`, `SHA256SUMS`, `NOTICES.txt`, and `build-provenance.json`. The pack step refuses to finish if the unpacked application is missing the shell, the studio server, the icon, or the esbuild binary for that machine. It also refuses if `CGP.exe` does not contain the CGP version strings and icon image bytes.
+On a Windows machine this writes `dist/desktop-pack/CGP-portable.exe`, `dist/desktop-pack/CGP-setup.exe`, `SHA256SUMS`, `NOTICES.txt`, `INSTALL.txt`, and `build-provenance.json`. The pack step refuses to finish if the unpacked application is missing the shell, the studio server, the icon, or the esbuild binary for that machine. It also refuses if the VERSIONINFO or icon resource check fails. A failure writes `metadata-check.txt` and is not a qualified build.
 
-`node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe` launches that portable executable. It does not set `CGP_DESKTOP_NO_SANDBOX`. The smoke record is `ok: true` only when minimize, maximize, restore, the fitted content size, and shutdown all succeed. A missing record, `ok: false`, or a non-zero exit is a failure. The script prints `startup.log` and `smoke.json` either way. A file named `CGP-portable.exe` is not evidence that this happened.
+`node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe dist/desktop-pack/diagnostics/portable` launches that portable executable. It does not set `CGP_DESKTOP_NO_SANDBOX`. The smoke record is `ok: true` only when minimize, maximize, restore, the fitted content size, and shutdown all succeed. A missing record, `ok: false`, or a non-zero exit is a failure. The script prints `startup.log` and `smoke.json` and, when a third argument is given, copies them there. A file named `CGP-portable.exe` is not evidence that this happened.
 
-Install `CGP-setup.exe` with the wizard. It is per-user unless the person running it elevates, and the installer asks for a directory. Remove it from Windows Settings, Apps, or by running the uninstaller the setup program registers. Uninstall does not delete the user-data directory, so `settings.json` and the content store remain until that folder is deleted.
+Install `CGP-setup.exe` with the wizard. It is per-user unless the person running it elevates, and the installer asks for a directory. It requests a desktop shortcut and a Start Menu shortcut named `CGP`. Remove it from Windows Settings, Apps, or by running `Uninstall CGP.exe` in the install directory. Uninstall does not delete the user-data directory, so `settings.json` and the content store remain until that folder is deleted.
+
+Windows CI, when the metadata check has passed, runs the portable smoke and then `scripts/install-desktop.ts` against `CGP-setup.exe`. The silent install uses `/S /D=<path>` with `/D` last and unquoted, so the path must not contain spaces. The script smoke-launches the installed `CGP.exe` without disabling the sandbox, then runs the uninstaller with `/S` and requires `CGP.exe` to be gone and the Start Menu shortcut to have existed. That is CI evidence, not physical acceptance. Diagnostics stay under `dist/desktop-pack/diagnostics`. The qualified artifact name `CGP-windows` is uploaded only after those steps succeed. A failed pack is uploaded as `CGP-windows-unverified` and is not a release. An unsigned development prerelease is created only from `main` after the same success, tagged `cgp-dev-<commit>`.
 
 A portable build has no installer. Remove it by deleting the executable and the user-data folder.
 
 The end user of a packaged build does not install Node or run npm. This checkout command still needs Node because it *builds* the package. Dependency and license notices for Electron, electron-builder, and esbuild are written to `NOTICES.txt`.
 
-A generated executable that nobody launched is not installation acceptance. A passing `desktop:check` is a window observation of the development shell. Physical install and removal on a Human Director machine is a separate acceptance.
+A generated executable that nobody launched is not installation acceptance. A passing `desktop:check` is a window observation of the development shell. The three native window jobs on `98c49c5` are that observation. They are not the portable smoke and not an install. Physical install and removal on a Human Director machine is a separate acceptance. The structured metadata check has not been observed on Windows yet.
 
 ## Not claimed
 

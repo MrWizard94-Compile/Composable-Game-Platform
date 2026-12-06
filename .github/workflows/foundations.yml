@@ -45,8 +45,8 @@ jobs:
         run: npm run console:studio
       - name: Author a scene in the world editor
         run: npm run console:world
-      - name: Foundations, browser isolation, composition, package store, and lockfile tests
-        run: node --experimental-strip-types --test src/foundations/semver.test.ts src/foundations/host.test.ts src/foundations/dispatch.test.ts src/foundations/save.test.ts src/foundations/authoring.test.ts src/foundations/profile.test.ts src/foundations/isolation.test.ts src/foundations/wasm-resources.test.ts src/foundations/browser-isolation.test.ts src/foundations/browser-wasm.test.ts src/foundations/stress.test.ts src/packages/package.test.ts src/packages/release-pipeline.test.ts src/packages/local-store.test.ts src/packages/project-lock.test.ts src/packages/activation-snapshot.test.ts src/packages/store-coordination.test.ts src/packages/store-retention.test.ts src/packages/wasm-activation.test.ts src/packages/project-activation.test.ts src/packages/package-resources.test.ts src/modules/composition.test.ts src/modules/sim.test.ts src/modules/play.test.ts src/modules/drill.test.ts src/modules/runtime.test.ts src/modules/authoring.test.ts
+      - name: Canonical regression (npm test)
+        run: npm test
 
   studio:
     name: studio browser (${{ matrix.os }})
@@ -118,7 +118,7 @@ jobs:
         run: npm run desktop:check
       - name: Upload the desktop screenshot
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-window-${{ runner.os }}
           path: dist/desktop-evidence/
@@ -127,6 +127,8 @@ jobs:
   desktop-pack:
     name: windows portable pack
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -139,10 +141,28 @@ jobs:
         run: node --experimental-strip-types scripts/pack-desktop.ts
       - name: Smoke-launch the portable executable
         shell: bash
-        run: node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe
-      - name: Upload the Windows builds
+        run: node --experimental-strip-types scripts/smoke-desktop.ts dist/desktop-pack/CGP-portable.exe dist/desktop-pack/diagnostics/portable
+      - name: Install, launch, and uninstall
+        shell: pwsh
+        run: node --experimental-strip-types scripts/install-desktop.ts dist\desktop-pack\CGP-setup.exe "$env:RUNNER_TEMP\cgp-nsis" dist\desktop-pack\diagnostics\install
+      - name: Upload unverified Windows files and diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
+        with:
+          name: CGP-windows-unverified
+          path: |
+            dist/desktop-pack/CGP-portable.exe
+            dist/desktop-pack/CGP-setup.exe
+            dist/desktop-pack/SHA256SUMS
+            dist/desktop-pack/build-provenance.json
+            dist/desktop-pack/NOTICES.txt
+            dist/desktop-pack/INSTALL.txt
+            dist/desktop-pack/metadata-check.txt
+            dist/desktop-pack/diagnostics/
+          if-no-files-found: ignore
+      - name: Upload the qualified Windows build
+        if: success()
+        uses: actions/upload-artifact@v6
         with:
           name: CGP-windows
           path: |
@@ -151,5 +171,33 @@ jobs:
             dist/desktop-pack/SHA256SUMS
             dist/desktop-pack/build-provenance.json
             dist/desktop-pack/NOTICES.txt
-          if-no-files-found: ignore
+            dist/desktop-pack/INSTALL.txt
+            dist/desktop-pack/diagnostics/portable/smoke.json
+            dist/desktop-pack/diagnostics/portable/startup.log
+            dist/desktop-pack/diagnostics/install/install-result.json
+          if-no-files-found: error
+      - name: Publish unsigned development prerelease
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="cgp-dev-${GITHUB_SHA}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Development prerelease $tag already exists. This is not a new verified release."
+            exit 0
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --title "CGP unsigned development build ${GITHUB_SHA}" \
+            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. This job created the release only after the portable smoke and the NSIS install, launch, and uninstall steps succeeded." \
+            dist/desktop-pack/CGP-portable.exe \
+            dist/desktop-pack/CGP-setup.exe \
+            dist/desktop-pack/SHA256SUMS \
+            dist/desktop-pack/build-provenance.json \
+            dist/desktop-pack/NOTICES.txt \
+            dist/desktop-pack/INSTALL.txt \
+            dist/desktop-pack/diagnostics/portable/smoke.json \
+            dist/desktop-pack/diagnostics/install/install-result.json
 

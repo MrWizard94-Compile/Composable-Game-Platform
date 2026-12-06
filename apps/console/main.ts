@@ -1154,11 +1154,28 @@ async function exportScene(): Promise<void> {
     return;
   }
   try {
-    const result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
-      method: "POST",
-      body: JSON.stringify({ name: world.current.name, scene: world.current, modules: profile.profile.modules }),
-    });
-    sceneNote = "Exported a standalone player at " + (result.path ?? "the project export folder") + ".";
+    const payload = { name: world.current.name, scene: world.current, modules: profile.profile.modules };
+    let result: { ok?: boolean; path?: string };
+    try {
+      result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("Confirm replacement")) throw error;
+      const accepted = window.confirm("Replace the previous CGP export in this folder? CGP-owned files are replaced. Other files stay. If one of your files uses an export file name, the export stops.");
+      if (!accepted) {
+        sceneNote = "Export was not replaced.";
+        render();
+        return;
+      }
+      result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
+        method: "POST",
+        body: JSON.stringify({ ...payload, replaceOwned: true }),
+      });
+    }
+    sceneNote = "Exported a standalone player at " + (result.path ?? "the project export folder") + ". CGP-owned export files were written. Other files in that folder were left in place.";
   } catch (error) {
     sceneNote = error instanceof Error ? error.message : String(error);
   }

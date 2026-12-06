@@ -4,7 +4,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -50,6 +50,14 @@ function dump(name: string): string | undefined {
 
 dump("startup.log");
 const smokeText = dump("smoke.json");
+const diagnostics = process.argv[3];
+if (diagnostics) {
+  mkdirSync(diagnostics, { recursive: true });
+  for (const name of ["startup.log", "smoke.json"]) {
+    const source = join(data, name);
+    if (existsSync(source)) copyFileSync(source, join(diagnostics, name));
+  }
+}
 let smokeOk = false;
 if (smokeText) {
   try {

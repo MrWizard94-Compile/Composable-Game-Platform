@@ -476,6 +476,13 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           if (existsSync(dir)) {
             const info = lstatSync(dir);
             if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Export path is not a real directory.");
+            if (body.replaceOwned !== true) {
+              json(response, 409, {
+                ok: false,
+                error: "Export destination already exists. Confirm replacement of the CGP-owned export files. Files that are not part of the export stay.",
+              });
+              return;
+            }
           }
           const problem = sceneError(body.scene);
           if (problem) throw new Error(problem);
@@ -488,7 +495,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             return { moduleId: row.moduleId, version: row.version };
           });
           const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
-          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument }, { overwrite: true });
+          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument }, { replaceOwned: body.replaceOwned === true });
           json(response, 200, { ok: true, path: dir, entry: "player.mjs" });
           return;
         }
