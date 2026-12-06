@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { parseStrictJson } from "../src/packages/package-format.ts";
+import { parseStrictJson, computeArtifactDigest } from "../src/packages/package-format.ts";
 import { validateReleasePackageDirectory } from "../src/packages/package-directory.ts";
 import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompositionLease, releaseCompositionLease, listCompositionLeases, resolveLocalPackage } from "../src/packages/local-store.ts";
 import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
@@ -294,7 +294,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           }
         }
         const providers = discoverInstalledProviders(manifests.map((item) => item.manifest), "cgp.scene", "^1.0.0").map((choice) => {
-          const record = manifests.find((item) => item.manifest.moduleId === choice.moduleId && item.manifest.version === choice.version);
+          const record = manifests.find((item) => item.manifest.moduleId === choice.moduleId && item.manifest.version === choice.moduleVersion);
           return { ...choice, surface: record?.surface };
         });
         json(response, 200, { ok: true, providers });
@@ -488,6 +488,16 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           const artifactInfo = lstatSync(join(resolved.objectDirectory, entryName));
           if (artifactInfo.isSymbolicLink() || !artifactInfo.isFile()) throw new Error("Installed provider artifact is not a regular file.");
           const bytes = new Uint8Array(readFileSync(join(resolved.objectDirectory, entryName)));
+          const requestedPlatform = Array.isArray(body.platformModules) ? body.platformModules : [];
+          if (requestedPlatform.length > 4) throw new Error("Platform module list is invalid.");
+          const platformModuleIds: string[] = [];
+          for (const item of requestedPlatform) {
+            const row = item as { moduleId?: unknown; version?: unknown };
+            if (!row || row.moduleId !== "org.cgp.runtime-shell" || row.version !== "1.0.0") {
+              throw new Error("Name the public runtime shell explicitly. This preview does not inject one.");
+            }
+            platformModuleIds.push(row.moduleId);
+          }
           const lease = await acquireCompositionLease(config.storeDirectory, [resolved.entry.packageTreeDigest]);
           const sessionId = randomUUID();
           const session: LiveSession = {
@@ -514,7 +524,8 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             trust: session.trust,
             totalBytes: session.totalBytes,
             byteLimit: SNAPSHOT_LIMIT,
-            platformModuleIds: ["org.cgp.runtime-shell"],
+            platformModuleIds,
+            composition: "package-preview",
             modules: session.modules.map((item) => ({
               moduleId: item.moduleId,
               version: item.version,
@@ -599,9 +610,17 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           if (!Array.isArray(body.modules)) throw new Error("Export modules are missing.");
           const modules = [];
           for (const item of body.modules) {
-            const row = item as { moduleId?: unknown; version?: unknown; fromStore?: unknown };
+            const row = item as { moduleId?: unknown; version?: unknown; fromStore?: unknown; role?: unknown };
             if (!row || typeof row.moduleId !== "string" || !isModuleId(row.moduleId) || typeof row.version !== "string" || row.version.length < 1 || row.version.length > 32) {
               throw new Error("Export module pin is invalid.");
+            }
+            if (row.role === "platform") {
+              if (row.fromStore === true) throw new Error("A platform runtime is named by id and version.");
+              if (row.moduleId !== "org.cgp.runtime-shell" || row.version !== "1.0.0") {
+                throw new Error("Export platform module is not the public runtime shell.");
+              }
+              modules.push({ moduleId: row.moduleId, version: row.version, role: "platform" as const });
+              continue;
             }
             if (row.fromStore !== true) {
               modules.push({ moduleId: row.moduleId, version: row.version });
@@ -620,8 +639,14 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             if (info.isSymbolicLink() || !info.isFile() || info.size < 1 || info.size > 2 * 1024 * 1024) {
               throw new Error("Export module artifact is not a regular file.");
             }
+            const source = new Uint8Array(readFileSync(artifact));
+            if (computeArtifactDigest(source) !== resolved.entry.artifactDigest) {
+              throw new Error("Export artifact digest does not match the verified package.");
+            }
+            const manifest = new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json")));
             const fileName = row.moduleId + ".mjs";
-            modules.push({ moduleId: row.moduleId, version: row.version, fileName, source: new Uint8Array(readFileSync(artifact)) });
+            const manifestName = row.moduleId + ".manifest.json";
+            modules.push({ moduleId: row.moduleId, version: row.version, fileName, source, manifest, manifestName });
           }
           const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
           const actions = Array.isArray(body.actions) ? body.actions.filter((item): item is string => typeof item === "string") : undefined;

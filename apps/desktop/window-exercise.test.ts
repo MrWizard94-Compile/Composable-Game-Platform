@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exerciseDesktopWindow, type ExercisedWindow } from "./window-exercise.ts";
+import { exerciseDesktopWindow, fitContentSize, type ExercisedWindow } from "./window-exercise.ts";
 
 test("the target content size is applied after Windows restores the pre-maximize bounds", async () => {
   const window = new DelayedRestoreWindow();
@@ -10,10 +10,32 @@ test("the target content size is applied after Windows restores the pre-maximize
   assert.equal(result.targetWidth, 1008);
   assert.equal(result.targetHeight, 655);
   assert.deepEqual([result.width, result.height], [1008, 655]);
+  assert.equal(result.shrinkWidth, 960);
+  assert.equal(result.shrinkHeight, 607);
   assert.equal(result.minimized, true);
   assert.equal(result.maximized, true);
   assert.equal(result.restored, true);
   assert.equal(window.lateRestores, 1);
+});
+
+test("a minimum window height raises a shrink that would fall through the frame", async () => {
+  const fitted = fitContentSize(
+    { width: 1024, height: 677 },
+    { width: 0, height: 32 },
+    { width: 960, height: 640 },
+    { width: 0, height: 0 },
+    { width: 960, height: 597 },
+  );
+  assert.deepEqual(fitted, { width: 960, height: 608 });
+  const window = new MinimumWindow();
+  const result = await exerciseDesktopWindow(window, {
+    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1024, height: 677 } }),
+  }, { requireWindowManager: true });
+  assert.equal(result.shrinkWidth, 960);
+  assert.equal(result.shrinkHeight, 608);
+  assert.deepEqual([result.targetWidth, result.targetHeight], [1024, 645]);
+  assert.deepEqual([result.width, result.height], [1024, 645]);
+  assert.equal(window.clamped, 0);
 });
 
 class DelayedRestoreWindow implements ExercisedWindow {
@@ -31,6 +53,14 @@ class DelayedRestoreWindow implements ExercisedWindow {
 
   getBounds(): { x: number; y: number; width: number; height: number } {
     return { x: 0, y: 0, width: this.content[0]! + this.frame[0]!, height: this.content[1]! + this.frame[1]! };
+  }
+
+  getMinimumSize(): number[] {
+    return [960, 640];
+  }
+
+  getMaximumSize(): number[] {
+    return [0, 0];
   }
 
   setContentSize(width: number, height: number): void {
@@ -97,7 +127,30 @@ class DelayedRestoreWindow implements ExercisedWindow {
     this.listeners.set(event, set);
   }
 
-  private emit(event: string): void {
+  protected emit(event: string): void {
     for (const listener of [...(this.listeners.get(event) ?? [])]) listener();
+  }
+}
+
+/** Electron keeps the outer window at minHeight. Content cannot be shorter than minHeight minus the frame. */
+class MinimumWindow extends DelayedRestoreWindow {
+  override frame = [0, 32];
+  clamped = 0;
+
+  override getMinimumSize(): number[] {
+    return [960, 640];
+  }
+
+  override setContentSize(width: number, height: number): void {
+    const minHeight = 640 - 32;
+    const nextHeight = Math.max(minHeight, height);
+    if (nextHeight !== height) this.clamped += 1;
+    super.setContentSize(width, nextHeight);
+  }
+
+  override maximize(): void {
+    this.maximized = true;
+    this.content = [1024, 645];
+    this.emit("maximize");
   }
 }

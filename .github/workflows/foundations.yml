@@ -198,23 +198,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            const row = JSON.parse(readFileSync("dist/desktop-pack/build-provenance.json", "utf8"));
-            if (row.source !== process.env.GITHUB_SHA) {
-              console.error("provenance source " + row.source + " != " + process.env.GITHUB_SHA);
-              process.exit(1);
-            }
-            if (row.signed !== false || row.unsigned !== true) {
-              console.error("qualified artifact is not labeled unsigned");
-              process.exit(1);
-            }
-            const sums = readFileSync("dist/desktop-pack/SHA256SUMS", "utf8");
-            if (!sums.includes("CGP-portable.exe") || !sums.includes("CGP-setup.exe")) {
-              console.error(sums);
-              process.exit(1);
-            }
-          '
+          node --experimental-strip-types scripts/qualify-windows-release.ts dist/desktop-pack "$GITHUB_SHA"
           ok=0
           for i in $(seq 1 40); do
             row="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow wit-prototype.yml --commit "$GITHUB_SHA" --limit 10 --json status,conclusion,headSha)"
@@ -250,14 +234,29 @@ jobs:
         run: |
           tag="cgp-dev-${GITHUB_SHA}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Development prerelease $tag already exists. This is not a new verified release."
+            node --input-type=module -e '
+              const target = process.argv[1];
+              const expected = process.env.GITHUB_SHA;
+              if (target !== expected) {
+                console.error("Existing tag does not resolve to " + expected + ": " + target);
+                process.exit(1);
+              }
+            ' "$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"
+            tmp="$(mktemp -d)"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$tmp" --clobber
+            if ! cmp -s "$tmp/SHA256SUMS" dist/desktop-pack/SHA256SUMS; then
+              echo "existing release checksums do not match this qualified artifact"
+              exit 1
+            fi
+            echo "existing release $tag already targets $GITHUB_SHA and its checksums match. This is not a new publication."
             exit 0
           fi
           gh release create "$tag" \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --prerelease \
             --title "CGP unsigned development build ${GITHUB_SHA}" \
-            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. Publication waited until the foundations jobs and the WIT prototype workflow succeeded for this commit. The Windows smoke and NSIS steps are part of the desktop-pack job that uploaded CGP-windows." \
+            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. Publication waited until the foundations jobs, including macOS desktop verification, and the WIT prototype workflow succeeded for this commit. The portable smoke and the NSIS install, launch, and uninstall records in this release reported ok true. CI installation is not a physical machine." \
             dist/desktop-pack/CGP-portable.exe \
             dist/desktop-pack/CGP-setup.exe \
             dist/desktop-pack/SHA256SUMS \

@@ -13,7 +13,7 @@ import { compose, type ModuleImplementation, type ModulePackage } from "../found
 import { packagesFor } from "./registry.ts";
 import { sceneError, type SceneDocument } from "./scene.ts";
 
-type ExportModule = { moduleId?: string; version?: string; file?: string };
+type ExportModule = { moduleId?: string; version?: string; file?: string; manifest?: string; role?: string };
 
 export async function runExportSession(root: string, actions?: readonly string[]): Promise<string> {
   const directory = resolve(root);
@@ -71,19 +71,60 @@ async function loadPackages(root: string, modules: ExportModule[]): Promise<Modu
   if (files.length === 0) {
     return packagesFor(modules.map((item) => item.moduleId ?? ""));
   }
-  if (files.length !== modules.length) throw new Error("Export modules must all be files or all be registry ids.");
   const loaded: ModulePackage[] = [];
-  for (const item of files) {
-    const full = resolve(root, item.file ?? "");
-    const rel = relative(root, full);
-    if (rel.startsWith("..") || rel.includes("\0") || rel === "") throw new Error("Export module file escapes the export.");
-    const imported = await import(pathToFileURL(full).href) as { manifest?: unknown; implementation?: ModuleImplementation };
-    if (!imported.manifest || !imported.implementation) throw new Error("Export module file did not export a manifest and implementation.");
-    const manifest = imported.manifest as { moduleId?: string };
-    if (manifest.moduleId !== item.moduleId) throw new Error("Export module file identity does not match the export record.");
-    loaded.push({ manifest: imported.manifest, implementation: imported.implementation });
+  for (const item of modules) {
+    if (item.role === "platform" && typeof item.file !== "string") {
+      const id = item.moduleId ?? "";
+      const packages = packagesFor([id]);
+      if (packages.length !== 1) throw new Error("Export platform module is not an explicit runtime package: " + id);
+      const found = packages[0];
+      if (!found) throw new Error("Export platform module is missing.");
+      const manifest = found.manifest as { moduleId?: string; version?: string };
+      if (manifest.moduleId !== id || manifest.version !== item.version) {
+        throw new Error("Export platform module version does not match the runtime package.");
+      }
+      loaded.push(found);
+      continue;
+    }
+    if (typeof item.file !== "string") throw new Error("Export module has no package bytes: " + (item.moduleId ?? ""));
+    loaded.push(await loadFileModule(root, item));
   }
-  return [...packagesFor(["org.cgp.runtime-shell"]), ...loaded];
+  return loaded;
+}
+
+async function loadFileModule(root: string, item: ExportModule): Promise<ModulePackage> {
+  const full = resolve(root, item.file ?? "");
+  assertInside(root, full);
+  const imported = await import(pathToFileURL(full).href) as { manifest?: unknown; implementation?: ModuleImplementation };
+  if (!imported.implementation) throw new Error("Export module file did not export an implementation.");
+  const manifest = readExportManifest(root, item, imported.manifest);
+  const identity = manifest as { moduleId?: string; version?: string };
+  if (identity.moduleId !== item.moduleId || identity.version !== item.version) {
+    throw new Error("Export module file identity does not match the export record.");
+  }
+  return { manifest, implementation: imported.implementation };
+}
+
+function readExportManifest(root: string, item: ExportModule, embedded: unknown): unknown {
+  if (typeof item.manifest !== "string") {
+    if (!embedded) throw new Error("Export module did not include a manifest. Package executables do not embed one.");
+    return embedded;
+  }
+  const full = resolve(root, item.manifest);
+  assertInside(root, full);
+  const parsed = JSON.parse(readFileSync(full, "utf8")) as { moduleId?: string; version?: string };
+  if (embedded && typeof embedded === "object") {
+    const other = embedded as { moduleId?: string; version?: string };
+    if (other.moduleId !== parsed.moduleId || other.version !== parsed.version) {
+      throw new Error("Export executable manifest does not match the package manifest.");
+    }
+  }
+  return parsed;
+}
+
+function assertInside(root: string, full: string): void {
+  const rel = relative(root, full);
+  if (rel.startsWith("..") || rel.includes("\0") || rel === "") throw new Error("Export module file escapes the export.");
 }
 
 function statusDetail(status: { ok: boolean; output?: unknown; reason?: string }): string {

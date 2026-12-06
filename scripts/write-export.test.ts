@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildReleasePackage } from "../src/packages/release-pipeline.ts";
+import { registerStagedPackage } from "../src/packages/local-store.ts";
+import { createProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { emptyScene } from "../src/modules/scene.ts";
 import { writeGameExport } from "./write-export.ts";
 
@@ -236,12 +240,15 @@ test("a built player runs package bytes through win, fail, and restart", async (
   try {
     await writeGameExport(dest, {
       name: "Range",
-      modules: [{
-        moduleId: "org.example.range",
-        version: "1.0.0",
-        fileName: "org.example.range.mjs",
-        source: new TextEncoder().encode(outside),
-      }],
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        {
+          moduleId: "org.example.range",
+          version: "1.0.0",
+          fileName: "org.example.range.mjs",
+          source: new TextEncoder().encode(outside),
+        },
+      ],
       scene: emptyScene("Range"),
       actions: ["step", "east", "fail", "restart", "step"],
       interactive: true,
@@ -333,20 +340,166 @@ test("a live lock does not restore a backup, and a crashed publish can be rolled
       () => writeGameExport(dest, { name: "Later", modules, scene: emptyScene("Later") }),
       /Pass overwrite/,
     );
-    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
-    assert.match(runPlayer(dest), /"name":"Kept"/);
+    assert.match(readFileSync(join(dest, "cgp-export.json"), "utf8"), /Clean/);
+    assert.match(readFileSync(join(dest, "scene.json"), "utf8"), /Clean/);
     assert.equal(existsSync(join(parent, ".game.cgp-journal")), false);
+    assert.equal(existsSync(join(parent, ".game.cgp-backup")), false);
+    const committed = readFileSync(join(dest, "player.mjs"));
 
     writeFileSync(join(parent, ".game.cgp-journal"), JSON.stringify({
-      dest, backup: join(parent, ".game.cgp-backup"), stage: join(parent, ".game.cgp-staging-onlycopy"),
-      ops: [{ op: "publish", name: "player.mjs" }],
+      dest,
+      backup: join(parent, ".game.cgp-backup"),
+      stage: join(parent, ".game.cgp-staging-onlycopy"),
+      token: "0123456789abcdef",
+      committed: false,
+      ops: [{ op: "publish", name: "player.mjs", replaced: true }],
     }) + "\n");
     await assert.rejects(
       () => writeGameExport(dest, { name: "Only", modules, scene: emptyScene() }, { overwrite: true }),
       /only copy/,
     );
-    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
+    assert.equal(readFileSync(join(dest, "player.mjs")).equals(committed), true);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
 });
+
+test("a normal package export keeps the manifest beside the executable", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "cgp-export-"));
+  const source = join(parent, "source");
+  const dest = join(parent, "game");
+  mkdirSync(source);
+  writeFileSync(join(source, "manifest.json"), JSON.stringify({
+    moduleId: "org.example.range",
+    name: "Range",
+    version: "1.0.0",
+    moduleApi: ">=1.0.0 <2.0.0",
+    requires: [{ capability: "runtime.shell", version: "^1.0.0" }],
+    provides: [{ capability: "cgp.scene", version: "1.0.0" }],
+    connectsTo: [
+      { slot: "runtime.seed", contract: "runtime.seed/1" },
+      { slot: "runtime.act", contract: "runtime.act/1" },
+      { slot: "runtime.status", contract: "runtime.status/1" },
+    ],
+    author: "Example",
+    license: "MIT",
+  }) + "\n");
+  writeFileSync(join(source, "module.ts"), `
+export const implementation = {
+  register(ctx) {
+    const stage = { tick: 0, x: 0, failed: false };
+    ctx.keep(stage);
+    ctx.contribute("runtime.seed", { id: "seed", payload() { stage.tick = 0; stage.x = 0; stage.failed = false; return {}; } });
+    ctx.contribute("runtime.act", { id: "act", payload(input) {
+      const action = input && typeof input === "object" && "action" in input ? input.action : "";
+      if (action === "step") stage.tick += 1;
+      else if (action === "east") { stage.x += 8; stage.tick += 1; }
+      else if (action === "fail") { stage.failed = true; stage.tick += 1; }
+      else throw new Error("unknown");
+      return {};
+    } });
+    ctx.contribute("runtime.status", { id: "status", payload() {
+      const outcome = stage.failed ? " Fail" : stage.x >= 8 ? " Win" : "";
+      return { phase: "Range", detail: "Tick " + stage.tick + outcome + " pack", terminal: false };
+    } });
+  }
+};
+`);
+  try {
+    await buildReleasePackage({
+      sourceDirectory: source,
+      releaseDirectory: join(parent, "release"),
+      stagingDirectory: join(parent, "stage"),
+    });
+    const store = join(parent, "store");
+    const registered = await registerStagedPackage(join(parent, "stage"), store);
+    const profile = {
+      profileId: "org.example.range-project",
+      name: "Range project",
+      modules: [{ moduleId: "org.example.range", version: "1.0.0" }],
+    };
+    const lock = await createProjectLock(store, profile);
+    const snap = await snapshotProjectLock(store, profile, lock, 8 * 1024 * 1024);
+    const packed = snap.modules[0];
+    assert.equal(snap.modules.length, 1);
+    assert.equal(packed?.entry.packageTreeDigest, registered.entry.packageTreeDigest);
+    const executable = packed?.files.find((item) => item.path === "module.mjs")?.bytes;
+    const manifest = packed?.files.find((item) => item.path === "manifest.json")?.bytes;
+    assert.ok(executable);
+    assert.ok(manifest);
+    assert.equal(Buffer.from(executable).includes(Buffer.from("export const manifest")), false);
+    await writeGameExport(dest, {
+      name: "Packed",
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        {
+          moduleId: "org.example.range",
+          version: "1.0.0",
+          fileName: "org.example.range.mjs",
+          source: executable,
+          manifestName: "org.example.range.manifest.json",
+          manifest,
+        },
+      ],
+      scene: emptyScene("Packed"),
+      actions: ["step", "east", "fail", "restart", "step"],
+    });
+    const row = JSON.parse(runPlayer(dest)) as { modules: string[]; steps: string[]; detail: string };
+    assert.equal(row.modules.includes("org.example.range"), true);
+    assert.equal(row.modules.includes("org.cgp.runtime-shell"), true);
+    assert.equal(row.modules.includes("org.cgp.scene-stage"), false);
+    assert.equal(row.steps.some((item) => item.includes("Win")), true);
+    assert.match(row.detail, /pack/);
+    assert.equal(readFileSync(join(dest, "org.example.range.manifest.json")).equals(manifest), true);
+  } finally {
+    thaw(parent);
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("a second process that dies after the commit boundary does not roll the export back", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "cgp-export-"));
+  const dest = join(parent, "game");
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  try {
+    await writeGameExport(dest, { name: "Old", modules, scene: emptyScene("Old") });
+    const child = spawnSync(process.execPath, [
+      "--experimental-strip-types",
+      "--input-type=module",
+      "-e",
+      [
+        "import { writeGameExport } from " + JSON.stringify(pathToFileURL(join(root, "scripts/write-export.ts")).href) + ";",
+        "import { emptyScene } from " + JSON.stringify(pathToFileURL(join(root, "src/modules/scene.ts")).href) + ";",
+        "const modules = " + JSON.stringify(modules) + ";",
+        "try {",
+        "  await writeGameExport(" + JSON.stringify(dest) + ", { name: \"New\", modules, scene: emptyScene(\"New\") }, { overwrite: true, failpoint: \"before-cleanup\", crash: true });",
+        "  process.exit(0);",
+        "} catch (error) {",
+        "  process.exit(2);",
+        "}",
+      ].join("\n"),
+    ], { encoding: "utf8", cwd: root });
+    assert.equal(child.status, 2, child.stderr);
+    assert.equal(existsSync(join(parent, ".game.cgp-journal")), true);
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Again", modules, scene: emptyScene("Again") }),
+      /Pass overwrite/,
+    );
+    assert.match(readFileSync(join(dest, "cgp-export.json"), "utf8"), /"name": "New"/);
+    assert.equal(existsSync(join(parent, ".game.cgp-journal")), false);
+    assert.equal(existsSync(join(parent, ".game.cgp-backup")), false);
+    assert.match(runPlayer(dest), /"name":"New"/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+function thaw(directory: string): void {
+  if (!existsSync(directory)) return;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) thaw(path);
+    try { chmodSync(path, entry.isDirectory() ? 0o755 : 0o644); } catch { /* already writable */ }
+  }
+}
+

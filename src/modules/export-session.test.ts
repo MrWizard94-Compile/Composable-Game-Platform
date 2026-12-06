@@ -6,9 +6,7 @@ import test from "node:test";
 import { emptyScene } from "./scene.ts";
 import { runExportSession } from "./export-session.ts";
 
-const outside = `
-const stage = { tick: 0, failed: false, x: 0 };
-export const manifest = {
+const manifest = {
   moduleId: "org.example.range",
   name: "Range",
   version: "1.0.0",
@@ -18,13 +16,16 @@ export const manifest = {
   connectsTo: [
     { slot: "runtime.seed", contract: "runtime.seed/1" },
     { slot: "runtime.act", contract: "runtime.act/1" },
-    { slot: "runtime.status", contract: "runtime.status/1" }
+    { slot: "runtime.status", contract: "runtime.status/1" },
   ],
   exposesSlots: [],
   permissions: [],
   author: "Example",
-  license: "MIT"
+  license: "MIT",
 };
+
+const implementation = `
+const stage = { tick: 0, failed: false, x: 0 };
 export const implementation = {
   register(ctx) {
     ctx.contribute("runtime.seed", { id: "seed", payload() { stage.tick = 0; stage.failed = false; stage.x = 0; return {}; } });
@@ -44,23 +45,26 @@ export const implementation = {
 };
 `;
 
+const embedded = "export const manifest = " + JSON.stringify(manifest) + ";\n" + implementation;
+
 test("a file-backed export plays an outside module through win, fail, and restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "cgp-play-"));
   try {
     mkdirSync(join(root, "modules"));
-    writeFileSync(join(root, "modules/range.mjs"), outside);
+    writeFileSync(join(root, "modules/range.mjs"), embedded);
     writeFileSync(join(root, "scene.json"), JSON.stringify(emptyScene("Range")) + "\n");
     writeFileSync(join(root, "cgp-export.json"), JSON.stringify({
       format: "cgp.export/1",
       name: "Range",
-      modules: [{ moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs" }],
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs" },
+      ],
       actions: ["step", "east", "fail", "restart", "step"],
     }) + "\n");
     const row = JSON.parse(await runExportSession(root)) as { name: string; detail: string; modules: string[]; steps: string[] };
     assert.equal(row.name, "Range");
-    assert.equal(row.modules.includes("org.example.range"), true);
-    assert.equal(row.modules.includes("org.cgp.runtime-shell"), true);
-    assert.equal(row.modules.includes("org.cgp.scene-stage"), false);
+    assert.deepEqual(row.modules, ["org.cgp.runtime-shell", "org.example.range"]);
     assert.equal(row.steps.some((item) => item.includes("Win")), true);
     assert.equal(row.steps.some((item) => item.includes("Fail")), true);
     assert.equal(row.steps.includes("restart"), true);
@@ -85,6 +89,41 @@ test("an export without module files still steps the recorded scene modules once
     const row = JSON.parse(await runExportSession(root)) as { detail: string; modules: string[] };
     assert.match(row.detail, /Tick 1/);
     assert.equal(row.modules.includes("org.cgp.scene-stage"), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a package executable keeps its manifest in a separate file", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-play-"));
+  try {
+    mkdirSync(join(root, "modules"));
+    writeFileSync(join(root, "modules/range.mjs"), implementation);
+    assert.equal(implementation.includes("export const manifest"), false);
+    writeFileSync(join(root, "modules/range.manifest.json"), JSON.stringify(manifest) + "\n");
+    writeFileSync(join(root, "scene.json"), JSON.stringify(emptyScene("Range")) + "\n");
+    writeFileSync(join(root, "cgp-export.json"), JSON.stringify({
+      format: "cgp.export/1",
+      name: "Range",
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs", manifest: "modules/range.manifest.json" },
+      ],
+      actions: ["step", "east"],
+    }) + "\n");
+    const row = JSON.parse(await runExportSession(root)) as { modules: string[]; detail: string };
+    assert.deepEqual(row.modules, ["org.cgp.runtime-shell", "org.example.range"]);
+    assert.match(row.detail, /Win/);
+    writeFileSync(join(root, "cgp-export.json"), JSON.stringify({
+      format: "cgp.export/1",
+      name: "Range",
+      modules: [
+        { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+        { moduleId: "org.example.range", version: "1.0.0", file: "modules/range.mjs" },
+      ],
+      actions: ["step"],
+    }) + "\n");
+    await assert.rejects(() => runExportSession(root), /Package executables do not embed one/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

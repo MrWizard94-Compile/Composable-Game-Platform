@@ -1,14 +1,17 @@
 /**
  * One native-window sequence for the development check and the packaged smoke.
- * On Windows, unmaximize applies the saved normal bounds after the event.
- * Foundations run 47591268145 left CGP-portable.exe at 960x607, the size from
- * before maximize, instead of 1008x655. Setting the target size only after
- * that restored size has settled is the fix. This does not accept a different size.
+ * The requested content size must fit the work area and the window's own
+ * minimum and maximum outer size. Foundations run 47595718312 on macOS asked
+ * for 960x597. minHeight is 640 and the frame was 32, so the content floor is
+ * 608. Electron kept 960x608. Run 47591268145 on Windows restored 960x607
+ * after unmaximize; the target is applied only after that size settles.
  */
 
 export type ExercisedWindow = {
   getContentSize(): number[];
   getBounds(): { x: number; y: number; width: number; height: number };
+  getMinimumSize(): number[];
+  getMaximumSize(): number[];
   setContentSize(width: number, height: number): void;
   setPosition(x: number, y: number): void;
   isMinimized(): boolean;
@@ -36,10 +39,36 @@ export type WindowExerciseResult = {
   height: number;
   targetWidth: number;
   targetHeight: number;
+  shrinkWidth: number;
+  shrinkHeight: number;
   work: { x: number; y: number; width: number; height: number };
   frameWidth: number;
   frameHeight: number;
 };
+
+export function fitContentSize(
+  work: { width: number; height: number },
+  frame: { width: number; height: number },
+  minimumOuter: { width: number; height: number },
+  maximumOuter: { width: number; height: number } | undefined,
+  preferred: { width: number; height: number },
+): { width: number; height: number } {
+  const minWidth = minimumOuter.width > 0 ? Math.max(1, Math.floor(minimumOuter.width - frame.width)) : 1;
+  const minHeight = minimumOuter.height > 0 ? Math.max(1, Math.floor(minimumOuter.height - frame.height)) : 1;
+  let maxWidth = Math.max(1, Math.floor(work.width - frame.width));
+  let maxHeight = Math.max(1, Math.floor(work.height - frame.height));
+  if (maximumOuter && maximumOuter.width > 0) maxWidth = Math.min(maxWidth, Math.floor(maximumOuter.width - frame.width));
+  if (maximumOuter && maximumOuter.height > 0) maxHeight = Math.min(maxHeight, Math.floor(maximumOuter.height - frame.height));
+  if (minWidth > maxWidth || minHeight > maxHeight) {
+    throw new Error("minimum window " + minimumOuter.width + "x" + minimumOuter.height
+      + " does not fit work=" + work.width + "x" + work.height
+      + " frame=" + frame.width + "x" + frame.height);
+  }
+  return {
+    width: Math.min(maxWidth, Math.max(minWidth, Math.floor(preferred.width))),
+    height: Math.min(maxHeight, Math.max(minHeight, Math.floor(preferred.height))),
+  };
+}
 
 export async function exerciseDesktopWindow(
   window: ExercisedWindow,
@@ -53,9 +82,12 @@ export async function exerciseDesktopWindow(
   const work = screen.getDisplayMatching(window.getBounds()).workArea;
   window.setPosition(work.x, work.y);
   const frame = frameOf(window);
-  const targetWidth = Math.max(1, Math.min(1100, Math.floor(work.width - frame.width)));
-  const targetHeight = Math.max(1, Math.min(720, Math.floor(work.height - frame.height)));
-  await setContent(window, targetWidth, targetHeight, work, frame);
+  const limits = outerLimits(window);
+  const target = fitContentSize(work, frame, limits.minimum, limits.maximum, {
+    width: Math.min(1100, work.width - frame.width),
+    height: Math.min(720, work.height - frame.height),
+  });
+  await setContent(window, target.width, target.height, work, frame);
   if (!options.requireWindowManager) {
     const size = round(window.getContentSize());
     return {
@@ -64,16 +96,20 @@ export async function exerciseDesktopWindow(
       restored: !window.isMinimized() && !window.isMaximized(),
       width: size[0] ?? 0,
       height: size[1] ?? 0,
-      targetWidth,
-      targetHeight,
+      targetWidth: target.width,
+      targetHeight: target.height,
+      shrinkWidth: target.width,
+      shrinkHeight: target.height,
       work,
       frameWidth: frame.width,
       frameHeight: frame.height,
     };
   }
-  const smallWidth = Math.min(960, Math.max(320, Math.floor(work.width - frame.width - 48)));
-  const smallHeight = Math.min(640, Math.max(240, Math.floor(work.height - frame.height - 48)));
-  await setContent(window, smallWidth, smallHeight, work, frame);
+  const shrink = fitContentSize(work, frame, limits.minimum, limits.maximum, {
+    width: Math.min(960, work.width - frame.width - 48),
+    height: Math.min(640, work.height - frame.height - 48),
+  });
+  await setContent(window, shrink.width, shrink.height, work, frame);
   await onceEvent(window, "minimize", () => window.minimize());
   if (!window.isMinimized()) throw new Error("minimize event fired but the window did not stay minimized");
   await onceEvent(window, "restore", () => window.restore());
@@ -81,11 +117,11 @@ export async function exerciseDesktopWindow(
   if (!window.isMaximized()) throw new Error("maximize event fired but the window did not stay maximized");
   await onceEvent(window, "unmaximize", () => window.unmaximize());
   await waitUntilSettled(window, "restored bounds after unmaximize");
-  await setContent(window, targetWidth, targetHeight, work, frame);
+  await setContent(window, target.width, target.height, work, frame);
   await delay(50);
   const stuck = round(window.getContentSize());
-  if (stuck[0] !== targetWidth || stuck[1] !== targetHeight || window.isMaximized() || window.isMinimized()) {
-    throw new Error("content size " + stuck.join("x") + " != " + targetWidth + "x" + targetHeight
+  if (stuck[0] !== target.width || stuck[1] !== target.height || window.isMaximized() || window.isMinimized()) {
+    throw new Error("content size " + stuck.join("x") + " != " + target.width + "x" + target.height
       + " work=" + work.width + "x" + work.height
       + " frame=" + frame.width + "x" + frame.height
       + " minimized=" + String(window.isMinimized())
@@ -97,11 +133,25 @@ export async function exerciseDesktopWindow(
     restored: true,
     width: stuck[0] ?? 0,
     height: stuck[1] ?? 0,
-    targetWidth,
-    targetHeight,
+    targetWidth: target.width,
+    targetHeight: target.height,
+    shrinkWidth: shrink.width,
+    shrinkHeight: shrink.height,
     work,
     frameWidth: frame.width,
     frameHeight: frame.height,
+  };
+}
+
+function outerLimits(window: ExercisedWindow): {
+  minimum: { width: number; height: number };
+  maximum: { width: number; height: number };
+} {
+  const minimum = round(window.getMinimumSize());
+  const maximum = round(window.getMaximumSize());
+  return {
+    minimum: { width: minimum[0] ?? 0, height: minimum[1] ?? 0 },
+    maximum: { width: maximum[0] ?? 0, height: maximum[1] ?? 0 },
   };
 }
 

@@ -11,6 +11,10 @@ export type ExportModule = {
   /** Verified package bytes. Present only when this module is not taken from the bundled registry. */
   source?: Uint8Array;
   fileName?: string;
+  /** Package manifest, kept separate from the executable. Normal packages do not embed it. */
+  manifest?: Uint8Array;
+  manifestName?: string;
+  role?: "platform";
 };
 
 export type ExportFailpoint = "after-stage" | "after-first-backup" | "after-move-aside" | "after-first-publish" | "before-cleanup";
@@ -42,13 +46,24 @@ export async function writeGameExport(
     }
   }
   const actions = spec.actions === undefined ? undefined : checkedActions(spec.actions);
-  const sourced = spec.modules.filter((item) => item.source !== undefined || item.fileName !== undefined);
-  if (sourced.length !== 0 && sourced.length !== spec.modules.length) throw new Error("Export modules must all include package bytes or none.");
-  for (const item of sourced) {
+  const hasBytes = spec.modules.some((item) => item.source !== undefined || item.fileName !== undefined || item.manifest !== undefined);
+  for (const item of spec.modules) {
+    const bytes = item.source !== undefined || item.fileName !== undefined || item.manifest !== undefined;
+    if (item.role === "platform") {
+      if (bytes) throw new Error("A platform runtime is identified by id and version.");
+      continue;
+    }
+    if (!hasBytes) continue;
+    if (item.source === undefined || item.fileName === undefined) throw new Error("Export module has no package bytes. Mark a runtime shell as platform or include its artifact.");
     if (!(item.source instanceof Uint8Array) || item.source.byteLength < 1 || item.source.byteLength > 2 * 1024 * 1024) {
       throw new Error("Export module bytes are invalid.");
     }
-    if (typeof item.fileName !== "string" || !ownedName(item.fileName)) throw new Error("Export module file name is invalid.");
+    if (!ownedName(item.fileName)) throw new Error("Export module file name is invalid.");
+    if (item.manifest !== undefined || item.manifestName !== undefined) {
+      if (!(item.manifest instanceof Uint8Array) || item.manifest.byteLength < 2 || typeof item.manifestName !== "string" || !ownedName(item.manifestName)) {
+        throw new Error("Export module manifest is invalid.");
+      }
+    }
   }
   const dest = resolve(outDir);
   if (dest === dirname(dest)) throw new Error("Export destination cannot be a filesystem root.");
@@ -66,7 +81,7 @@ export async function writeGameExport(
   acquireLock(parent, name, stage, token);
   let movedAside = false;
   try {
-    rollbackJournal(parent, journalPath);
+    rollbackJournal(parent, name, journalPath, dest, backup);
     recover(parent, name, dest);
     const existing = classify(dest);
     if (existing !== "missing" && existing !== "dir") throw new Error("Export path is not a real directory.");
@@ -90,7 +105,7 @@ export async function writeGameExport(
     }
     if (classify(backup) !== "missing") throw new Error("An export backup is already present.");
     mkdirSync(backup);
-    const journal: Journal = { dest, backup, stage, ops: [] };
+    const journal: Journal = { dest, backup, stage, token, committed: false, ops: [] };
     const remember = () => writeFileSync(journalPath, JSON.stringify(journal) + "\n");
     for (const fileName of owned) {
       const from = join(dest, fileName);
@@ -102,20 +117,25 @@ export async function writeGameExport(
     }
     movedAside = true;
     if (options.failpoint === "after-move-aside") throw new Error("Injected export failure after moving the previous export aside.");
+    const backed = new Set(journal.ops.filter((item) => item.op === "backup").map((item) => item.name));
     for (const fileName of staged) {
-      journal.ops.push({ op: "publish", name: fileName });
+      journal.ops.push({ op: "publish", name: fileName, replaced: backed.has(fileName) });
       remember();
       renameSync(join(stage, fileName), join(dest, fileName));
       if (options.failpoint === "after-first-publish") throw new Error("Injected export failure after the first replacement move.");
     }
+    journal.committed = true;
+    remember();
     if (options.failpoint === "before-cleanup") throw new Error("Injected export failure before cleanup.");
     rmSync(stage, { recursive: true, force: true });
     rmSync(backup, { recursive: true, force: true });
     rmSync(journalPath, { force: true });
     movedAside = false;
   } catch (error) {
-    if (!options.crash) rollbackJournal(parent, journalPath);
-    if (!options.crash && !movedAside && classify(stage) !== "missing") rmSync(stage, { recursive: true, force: true });
+    if (!options.crash) rollbackJournal(parent, name, journalPath, dest, backup);
+    if (!options.crash && !movedAside && classify(journalPath) !== "file" && classify(stage) !== "missing") {
+      rmSync(stage, { recursive: true, force: true });
+    }
     throw error;
   } finally {
     releaseLock(parent, name, token);
@@ -130,7 +150,7 @@ async function buildInto(
     format: string;
     name: string;
     version: string;
-    modules: { moduleId: string; version: string; file?: string }[];
+    modules: { moduleId: string; version: string; file?: string; manifest?: string; role?: "platform" }[];
     entry: string;
     runtime: string;
     note: string;
@@ -140,9 +160,16 @@ async function buildInto(
     format: FORMAT,
     name: spec.name,
     version: "1.0.0",
-    modules: spec.modules.map((item) => item.fileName
-      ? { moduleId: item.moduleId, version: item.version, file: item.fileName }
-      : { moduleId: item.moduleId, version: item.version }),
+    modules: spec.modules.map((item) => {
+      if (item.role === "platform") return { moduleId: item.moduleId, version: item.version, role: "platform" as const };
+      if (!item.fileName) return { moduleId: item.moduleId, version: item.version };
+      return {
+        moduleId: item.moduleId,
+        version: item.version,
+        file: item.fileName,
+        ...(item.manifestName ? { manifest: item.manifestName } : {}),
+      };
+    }),
     entry: "player.mjs",
     runtime: "node22",
     note: "Run with Node 22: node player.mjs. This folder does not open the authoring workspace. It is not a Windows executable and it does not include Node.",
@@ -152,8 +179,8 @@ async function buildInto(
   writeFileSync(join(directory, "cgp-export.json"), JSON.stringify(identity, null, 2) + "\n");
   writeFileSync(join(directory, "scene.json"), JSON.stringify(spec.scene, null, 2) + "\n");
   for (const item of spec.modules) {
-    if (!item.source || !item.fileName) continue;
-    writeFileSync(join(directory, item.fileName), item.source);
+    if (item.source && item.fileName) writeFileSync(join(directory, item.fileName), item.source);
+    if (item.manifest && item.manifestName) writeFileSync(join(directory, item.manifestName), item.manifest);
   }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const { build } = await import("esbuild");
@@ -167,7 +194,7 @@ async function buildInto(
     outfile: join(directory, "player.mjs"),
     logLevel: "silent",
   });
-  const names = ["cgp-export.json", "scene.json", "player.mjs", ...spec.modules.flatMap((item) => item.fileName ? [item.fileName] : [])];
+  const names = ["cgp-export.json", "scene.json", "player.mjs", ...spec.modules.flatMap((item) => [item.fileName, item.manifestName].filter((name): name is string => typeof name === "string"))];
   const files: Record<string, string> = {};
   for (const name of names) files[name] = sha(readFileSync(join(directory, name)));
   const integrity = { format: "cgp.export-integrity/1", files };
@@ -217,7 +244,14 @@ function ownedFiles(directory: string): Set<string> | undefined {
   return new Set([...names, "export-integrity.json"]);
 }
 
-type Journal = { dest: string; backup: string; stage: string; ops: { op: "backup" | "publish"; name: string }[] };
+type Journal = {
+  dest: string;
+  backup: string;
+  stage: string;
+  token: string;
+  committed?: boolean;
+  ops: { op: "backup" | "publish"; name: string; replaced?: boolean }[];
+};
 
 function ownedName(name: string): boolean {
   return name === "export-integrity.json" || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
@@ -229,16 +263,19 @@ function checkedActions(actions: string[]): string[] {
   return actions;
 }
 
-function rollbackJournal(parent: string, path: string): void {
+function rollbackJournal(parent: string, name: string, path: string, dest: string, backup: string): void {
   if (classify(path) !== "file") return;
-  let journal: Journal;
-  try {
-    journal = JSON.parse(readFileSync(path, "utf8")) as Journal;
-  } catch {
-    throw new Error("Export journal is unreadable. Refusing to guess which files to restore.");
-  }
-  if (!journal || !Array.isArray(journal.ops) || !insideParent(parent, journal.dest) || !insideParent(parent, journal.backup) || !insideParent(parent, journal.stage)) {
-    throw new Error("Export journal does not belong to this destination.");
+  const journal = readJournal(parent, name, path, dest, backup);
+  if (journal.committed === true) {
+    try {
+      verifyExport(journal.dest);
+    } catch {
+      throw new Error("Committed export does not verify. The backup was kept.");
+    }
+    if (classify(journal.stage) !== "missing") rmSync(journal.stage, { recursive: true, force: true });
+    if (classify(journal.backup) !== "missing") rmSync(journal.backup, { recursive: true, force: true });
+    rmSync(path, { force: true });
+    return;
   }
   for (const op of [...journal.ops].reverse()) {
     if (!op || (op.op !== "backup" && op.op !== "publish") || !ownedName(op.name)) {
@@ -247,11 +284,14 @@ function rollbackJournal(parent: string, path: string): void {
     const destFile = join(journal.dest, op.name);
     const backupFile = join(journal.backup, op.name);
     if (op.op === "publish") {
+      if (typeof op.replaced !== "boolean") throw new Error("Export journal publish is missing its replacement flag.");
       if (classify(destFile) !== "file") continue;
-      if (classify(backupFile) !== "file") {
-        throw new Error("Export rollback would discard the only copy of " + op.name + ".");
+      if (op.replaced) {
+        if (classify(backupFile) !== "file") throw new Error("Export rollback would discard the only copy of " + op.name + ".");
+        rmSync(destFile, { force: true });
+      } else {
+        rmSync(destFile, { force: true });
       }
-      rmSync(destFile, { force: true });
     } else if (classify(backupFile) === "file" && classify(destFile) === "missing") {
       renameSync(backupFile, destFile);
     }
@@ -262,6 +302,25 @@ function rollbackJournal(parent: string, path: string): void {
   }
   if (classify(journal.backup) !== "missing") rmSync(journal.backup, { recursive: true, force: true });
   rmSync(path, { force: true });
+}
+
+function readJournal(parent: string, name: string, path: string, dest: string, backup: string): Journal {
+  let journal: Journal;
+  try {
+    journal = JSON.parse(readFileSync(path, "utf8")) as Journal;
+  } catch {
+    throw new Error("Export journal is unreadable. Refusing to guess which files to restore.");
+  }
+  if (!journal || !Array.isArray(journal.ops) || typeof journal.token !== "string" || !/^[0-9a-f]{16}$/.test(journal.token)) {
+    throw new Error("Export journal token does not match this destination.");
+  }
+  if (resolve(journal.dest) !== resolve(dest) || resolve(journal.backup) !== resolve(backup)) {
+    throw new Error("Export journal destination does not match.");
+  }
+  if (!insideParent(parent, journal.stage) || !basename(journal.stage).startsWith("." + name + ".cgp-staging-")) {
+    throw new Error("Export journal stage does not match.");
+  }
+  return journal;
 }
 
 function insideParent(parent: string, target: string): boolean {

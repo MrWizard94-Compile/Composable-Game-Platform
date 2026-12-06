@@ -240,14 +240,17 @@ function catalogManifests(): ManifestLike[] {
   });
 }
 let sceneProviderId = "";
-type InstalledProvider = { profileId: string; moduleId: string; name: string; version: string; surface?: ModuleSurface };
+type InstalledProvider = { profileId: string; moduleId: string; name: string; version: string; moduleVersion?: string; surface?: ModuleSurface };
 let installedSceneProviders: InstalledProvider[] = [];
 let storedPlatformIds: string[] = [];
 let seedLaunchScene = false;
 function sceneProviderOptions() {
   const bundled = providerChoices(PROFILES, catalogManifests(), "cgp.scene", "^1.0.0");
-  const extra = installedSceneProviders.filter((item) => !bundled.some((choice) => choice.moduleId === item.moduleId && choice.version === item.version));
-  return [...bundled, ...extra];
+  const extra = installedSceneProviders.filter((item) => !bundled.some((choice) => choice.moduleId === item.moduleId && choice.moduleVersion === (item.moduleVersion ?? item.version)));
+  return [
+    ...bundled.map((item) => ({ ...item, version: item.moduleVersion })),
+    ...extra.map((item) => ({ ...item, version: item.moduleVersion ?? item.version })),
+  ];
 }
 function resolvedSceneProvider(): string {
   const options = sceneProviderOptions();
@@ -1184,7 +1187,10 @@ async function exportScene(): Promise<void> {
   }
   try {
     const modules = installed
-      ? [{ moduleId: installed.moduleId, version: installed.version, fromStore: true }]
+      ? [
+          { moduleId: "org.cgp.runtime-shell", version: "1.0.0", role: "platform" },
+          { moduleId: installed.moduleId, version: installed.moduleVersion ?? installed.version, fromStore: true },
+        ]
       : profile!.profile.modules;
     const payload = { name: world.current.name, scene: world.current, modules };
     let result: { ok?: boolean; path?: string };
@@ -1237,9 +1243,13 @@ async function playInstalled(installed: InstalledProvider): Promise<void> {
       lanternNote = "Release failed. The session id was kept. Retry Stop.";
       return;
     }
-    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; platformModuleIds?: string[]; modules: SessionModule[] }>(
+    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; platformModuleIds?: string[]; composition?: string; modules: SessionModule[] }>(
       "/api/providers/session",
-      { method: "POST", body: JSON.stringify({ moduleId: installed.moduleId, version: installed.version }) },
+      { method: "POST", body: JSON.stringify({
+        moduleId: installed.moduleId,
+        version: installed.moduleVersion ?? installed.version,
+        platformModules: [{ moduleId: "org.cgp.runtime-shell", version: "1.0.0" }],
+      }) },
     );
     storedSessionId = opened.sessionId;
     storedTrust = "pending";

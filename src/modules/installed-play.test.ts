@@ -159,12 +159,19 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
   const listed = JSON.parse((await request(address.port, "GET", "/api/providers")).text) as { providers: { moduleId: string; version: string; surface?: { components?: { type?: string }[] } }[] };
   assert.equal(listed.providers.some((item) => item.moduleId === "org.example.range" && item.version === "1.0.0" && item.surface?.components?.[0]?.type === "range"), true);
-  const opened = JSON.parse((await request(address.port, "POST", "/api/providers/session", { moduleId: "org.example.range", version: "1.0.0" })).text) as {
-    ok?: boolean; sessionId: string; platformModuleIds: string[]; trust: string;
+  const opened = JSON.parse((await request(address.port, "POST", "/api/providers/session", {
+    moduleId: "org.example.range",
+    version: "1.0.0",
+    platformModules: [{ moduleId: "org.cgp.runtime-shell", version: "1.0.0" }],
+  })).text) as {
+    ok?: boolean; sessionId: string; platformModuleIds: string[]; trust: string; composition?: string;
   };
   assert.equal(opened.ok, true);
   assert.equal(opened.trust, "pending");
+  assert.equal(opened.composition, "package-preview");
   assert.deepEqual(opened.platformModuleIds, ["org.cgp.runtime-shell"]);
+  const bare = JSON.parse((await request(address.port, "POST", "/api/providers/session", { moduleId: "org.example.range", version: "1.0.0" })).text) as { platformModuleIds: string[] };
+  assert.deepEqual(bare.platformModuleIds, []);
   const early = await request(address.port, "GET", "/api/project/session/artifact?session=" + opened.sessionId + "&module=org.example.range");
   assert.equal(early.status, 403);
   const authorized = await request(address.port, "POST", "/api/project/session/authorize", { sessionId: opened.sessionId, trust: "trusted-development" });
@@ -195,6 +202,10 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
 
   const secondStage = await stagePackage(root, "1.1.0", "two");
   const second = await registerStagedPackage(secondStage, store);
+  const both = JSON.parse((await request(address.port, "GET", "/api/providers")).text) as { providers: { moduleId: string; moduleVersion?: string; profileId: string }[] };
+  const rangeRows = both.providers.filter((item) => item.moduleId === "org.example.range");
+  assert.deepEqual(rangeRows.map((item) => item.moduleVersion).sort(), ["1.0.0", "1.1.0"]);
+  assert.equal(new Set(rangeRows.map((item) => item.profileId)).size, 2);
   const replacement = {
     ...profile,
     modules: [{ moduleId: "org.example.range", version: "1.1.0" }],

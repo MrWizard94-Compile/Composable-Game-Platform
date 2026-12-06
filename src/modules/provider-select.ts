@@ -18,7 +18,10 @@ export type ProviderChoice = {
   moduleId: string;
   name: string;
   capability: string;
+  /** Capability version that satisfied the requested range. Not the package version. */
   version: string;
+  /** Exact package version from the profile pin. */
+  moduleVersion: string;
 };
 
 export type SurfaceField = {
@@ -27,12 +30,21 @@ export type SurfaceField = {
   kind: "number" | "text" | "boolean";
   min?: number;
   max?: number;
+  default?: number | string | boolean;
+  required?: boolean;
 };
 
 export type SurfaceComponent = { type: string; label: string; fields: SurfaceField[] };
 
-/** Declared by a module. The studio renders it and does not own the field list. */
-export type ModuleSurface = { capability: string; version: string; components: SurfaceComponent[] };
+export type SurfaceAction = { id: string; label: string };
+
+/** Declared by a module. The studio renders it as text. It is not HTML, CSS, or script. */
+export type ModuleSurface = {
+  capability: string;
+  version: string;
+  components: SurfaceComponent[];
+  actions?: SurfaceAction[];
+};
 
 /**
  * Profiles that pin exactly one module providing `capability` inside `range`.
@@ -48,13 +60,13 @@ export function providerChoices(
   range: string,
   locked?: readonly { moduleId: string; version: string }[],
 ): ProviderChoice[] {
-  const byId = new Map(manifests.map((item) => [item.moduleId, item]));
+  const byPin = new Map(manifests.map((item) => [item.moduleId + "\0" + item.version, item]));
   const choices: ProviderChoice[] = [];
   for (const item of profiles) {
     const hits: ProviderChoice[] = [];
     for (const pin of item.profile.modules) {
-      const manifest = byId.get(pin.moduleId);
-      if (!manifest || manifest.version !== pin.version) continue;
+      const manifest = byPin.get(pin.moduleId + "\0" + pin.version);
+      if (!manifest) continue;
       const provided = manifest.provides?.find((row) => row.capability === capability && satisfies(row.version, range));
       if (!provided) continue;
       if (locked && !locked.some((row) => row.moduleId === pin.moduleId && row.version === pin.version)) continue;
@@ -64,6 +76,7 @@ export function providerChoices(
         name: manifest.name,
         capability,
         version: provided.version,
+        moduleVersion: pin.version,
       });
     }
     if (hits.length === 1) choices.push(hits[0]);

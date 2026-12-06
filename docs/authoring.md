@@ -25,6 +25,30 @@ The starter folder above is an in-repository authoring example; it is not a publ
 - Existing release, staging, and summary paths are never overwritten. Choose new paths for every build. The release directory remains editable; the staging snapshot is the frozen handoff artifact.
 - Check a release directory or staging snapshot with `node --experimental-strip-types scripts/check-module-package.ts <package-dir>`.
 
+## Authoring surface
+
+An optional `authoring.json` beside the release files describes controls. CGP does not import it. The format is `cgp.authoring/1`. Unknown fields are rejected. Discovery skips a document that does not validate. The studio renders labels as text. It does not pass the document to the runtime as HTML, CSS, or script.
+
+~~~json
+{
+  "format": "cgp.authoring/1",
+  "capability": "cgp.scene",
+  "version": "1.0.0",
+  "actions": [{ "id": "east", "label": "East" }],
+  "components": [{
+    "type": "range",
+    "label": "Range",
+    "fields": [{ "key": "speed", "label": "Speed", "kind": "number", "min": 0, "max": 32, "default": 4, "required": true }]
+  }]
+}
+~~~
+
+`capability` must be one the package manifest provides. Component `type` values are unique. Field `key` values are unique across the document. `kind` is `number`, `text`, or `boolean`. Numbers must be finite. `min` cannot be greater than `max`, and a numeric `default` must sit inside that range. Text and boolean fields do not take `min` or `max`. Include the file with `--include authoring.json`. Two installed versions of one module stay separate catalog rows. Selecting one does not silently prefer the other.
+
+The public runtime shell, `org.cgp.runtime-shell` at `1.0.0`, is not a store package. A preview or export that needs it must name that id and version. CGP does not append it in secret. That preview is still one package plus the named shell. It is not the project lock. Trusted development is not a sandbox.
+
+`module.mjs` exports `implementation` only. `manifest.json` stays a separate file. An export of a locked package copies those verified bytes and records the shell as `role: "platform"` when the caller names it.
+
 ## Local content store
 
 Register a validated staging snapshot in a local content-addressed store:
