@@ -191,3 +191,162 @@ test("an unreadable export lock is not reclaimed", async () => {
     rmSync(parent, { recursive: true, force: true });
   }
 });
+
+const outside = `
+const stage = { tick: 0, failed: false, x: 0 };
+export const manifest = {
+  moduleId: "org.example.range",
+  name: "Range",
+  version: "1.0.0",
+  moduleApi: ">=1.0.0 <2.0.0",
+  requires: [{ capability: "runtime.shell", version: "^1.0.0", optional: false }],
+  provides: [{ capability: "cgp.scene", version: "1.0.0" }],
+  connectsTo: [
+    { slot: "runtime.seed", contract: "runtime.seed/1" },
+    { slot: "runtime.act", contract: "runtime.act/1" },
+    { slot: "runtime.status", contract: "runtime.status/1" }
+  ],
+  exposesSlots: [],
+  permissions: [],
+  author: "Example",
+  license: "MIT"
+};
+export const implementation = {
+  register(ctx) {
+    ctx.contribute("runtime.seed", { id: "seed", payload() { stage.tick = 0; stage.failed = false; stage.x = 0; return {}; } });
+    ctx.contribute("runtime.act", { id: "act", payload(input) {
+      const action = input && typeof input === "object" && "action" in input ? input.action : "";
+      if (action === "step") stage.tick += 1;
+      else if (action === "east") { stage.x += 8; stage.tick += 1; }
+      else if (action === "fail") { stage.failed = true; stage.tick += 1; }
+      else throw new Error("unknown");
+      return {};
+    } });
+    ctx.contribute("runtime.status", { id: "status", payload() {
+      const outcome = stage.failed ? " Fail" : stage.x >= 8 ? " Win" : "";
+      return { phase: "Range", detail: "Tick " + stage.tick + outcome, terminal: false };
+    } });
+  }
+};
+`;
+
+test("a built player runs package bytes through win, fail, and restart", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "cgp-export-"));
+  const dest = join(parent, "game");
+  try {
+    await writeGameExport(dest, {
+      name: "Range",
+      modules: [{
+        moduleId: "org.example.range",
+        version: "1.0.0",
+        fileName: "org.example.range.mjs",
+        source: new TextEncoder().encode(outside),
+      }],
+      scene: emptyScene("Range"),
+      actions: ["step", "east", "fail", "restart", "step"],
+      interactive: true,
+    });
+    const row = JSON.parse(runPlayer(dest)) as { modules: string[]; steps: string[]; detail: string };
+    assert.equal(row.modules.includes("org.example.range"), true);
+    assert.equal(row.modules.includes("org.cgp.runtime-shell"), true);
+    assert.equal(row.modules.includes("org.cgp.scene-stage"), false);
+    assert.equal(row.steps.some((item) => item.includes("Win")), true);
+    assert.equal(row.steps.some((item) => item.includes("Fail")), true);
+    assert.equal(row.steps.includes("restart"), true);
+    assert.match(row.detail, /Tick 1/);
+    const piped = spawnSync(process.execPath, [join(dest, "player.mjs")], { input: "step\neast\nquit\n", encoding: "utf8" });
+    assert.equal(piped.status, 0, piped.stderr);
+    const pipedRow = JSON.parse(piped.stdout) as { steps: string[] };
+    assert.equal(pipedRow.steps.some((item) => item.includes("Win")), true);
+    assert.equal(pipedRow.steps.at(-1), "quit");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("a live lock does not restore a backup, and a crashed publish can be rolled back", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "cgp-export-"));
+  const dest = join(parent, "game");
+  const backup = join(parent, ".game.cgp-backup");
+  try {
+    mkdirSync(backup);
+    writeFileSync(join(backup, "cgp-export.json"), JSON.stringify({ format: "cgp.export/1" }) + "\n");
+    writeFileSync(join(backup, "player.mjs"), "old player\n");
+    const held = join(parent, ".game.cgp-staging-held1111");
+    mkdirSync(held);
+    writeFileSync(join(parent, ".game.cgp-export.lock"), JSON.stringify({ pid: process.pid, token: "held", stage: held }));
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Held", modules, scene: emptyScene() }),
+      /already owns/,
+    );
+    assert.equal(existsSync(dest), false);
+    assert.equal(readFileSync(join(backup, "player.mjs"), "utf8"), "old player\n");
+    assert.equal(existsSync(held), true);
+    rmSync(join(parent, ".game.cgp-export.lock"));
+    rmSync(backup, { recursive: true, force: true });
+    rmSync(held, { recursive: true, force: true });
+
+    await writeGameExport(dest, { name: "Kept", modules, scene: emptyScene("Kept") });
+    const before = readFileSync(join(dest, "player.mjs"));
+    writeFileSync(join(parent, "secret.txt"), "secret\n");
+    const integrity = JSON.parse(readFileSync(join(dest, "export-integrity.json"), "utf8")) as { files: Record<string, string> };
+    integrity.files["../secret.txt"] = "abc";
+    writeFileSync(join(dest, "export-integrity.json"), JSON.stringify(integrity) + "\n");
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Bad", modules, scene: emptyScene() }, { replaceOwned: true }),
+      /Refusing to delete/,
+    );
+    assert.equal(readFileSync(join(parent, "secret.txt"), "utf8"), "secret\n");
+    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
+
+    writeFileSync(join(dest, "export-integrity.json"), JSON.stringify({
+      format: "cgp.export-integrity/1",
+      files: {
+        "cgp-export.json": createHash("sha256").update(readFileSync(join(dest, "cgp-export.json"))).digest("hex"),
+        "scene.json": createHash("sha256").update(readFileSync(join(dest, "scene.json"))).digest("hex"),
+        "player.mjs": createHash("sha256").update(before).digest("hex"),
+      },
+    }) + "\n");
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Next", modules, scene: emptyScene("Next") }, { overwrite: true, failpoint: "after-first-publish", crash: true }),
+      /first replacement/,
+    );
+    assert.equal(existsSync(join(parent, ".game.cgp-journal")), true);
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Later", modules, scene: emptyScene("Later") }),
+      /Pass overwrite/,
+    );
+    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
+    assert.equal(existsSync(join(parent, ".game.cgp-journal")), false);
+    assert.match(runPlayer(dest), /"name":"Kept"/);
+
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Backup", modules, scene: emptyScene("Backup") }, { overwrite: true, failpoint: "after-first-backup" }),
+      /first backup/,
+    );
+    assert.match(runPlayer(dest), /"name":"Kept"/);
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Clean", modules, scene: emptyScene("Clean") }, { overwrite: true, failpoint: "before-cleanup", crash: true }),
+      /before cleanup/,
+    );
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Later", modules, scene: emptyScene("Later") }),
+      /Pass overwrite/,
+    );
+    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
+    assert.match(runPlayer(dest), /"name":"Kept"/);
+    assert.equal(existsSync(join(parent, ".game.cgp-journal")), false);
+
+    writeFileSync(join(parent, ".game.cgp-journal"), JSON.stringify({
+      dest, backup: join(parent, ".game.cgp-backup"), stage: join(parent, ".game.cgp-staging-onlycopy"),
+      ops: [{ op: "publish", name: "player.mjs" }],
+    }) + "\n");
+    await assert.rejects(
+      () => writeGameExport(dest, { name: "Only", modules, scene: emptyScene() }, { overwrite: true }),
+      /only copy/,
+    );
+    assert.equal(readFileSync(join(dest, "player.mjs")).equals(before), true);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});

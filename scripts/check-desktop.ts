@@ -130,117 +130,31 @@ try {
   assert.ok(menus.view.includes("Minimize") && menus.view.includes("Maximize") && menus.view.includes("Restore"));
   const isolated = await page.evaluate(() => typeof (window as unknown as { require?: unknown }).require);
   assert.equal(isolated, "undefined");
-  const sized = await app.evaluate(async ({ BrowserWindow, screen }) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error("No desktop window.");
-    const work = screen.getDisplayMatching(win.getBounds()).workArea;
-    win.setPosition(work.x, work.y);
-    const content = win.getContentSize();
-    const bounds = win.getBounds();
-    const frameWidth = Math.max(0, bounds.width - content[0]);
-    const frameHeight = Math.max(0, bounds.height - content[1]);
-    const fitted = screen.getDisplayMatching(win.getBounds()).workArea;
-    const targetW = Math.max(1, Math.min(1100, Math.floor(fitted.width - frameWidth)));
-    const targetH = Math.max(1, Math.min(720, Math.floor(fitted.height - frameHeight)));
-    const round = (size: number[]) => [Math.round(size[0] ?? 0), Math.round(size[1] ?? 0)];
-    const applied = await new Promise<number[]>((resolveSize) => {
-      const timer = setTimeout(() => resolveSize(round(win.getContentSize())), 1500);
-      const check = () => {
-        const size = round(win.getContentSize());
-        if (size[0] === targetW && size[1] === targetH) {
-          clearTimeout(timer);
-          win.removeListener("resize", check);
-          resolveSize(size);
-        }
-      };
-      win.on("resize", check);
-      win.setContentSize(targetW, targetH);
-      check();
-    });
-    return { applied, targetW, targetH, work: fitted, frameWidth, frameHeight };
+  const exercised = await app.evaluate(async () => {
+    const hook = (globalThis as { __cgpTest?: { exerciseWindow?: () => Promise<{
+      width: number; height: number; targetWidth: number; targetHeight: number;
+      minimized: boolean; maximized: boolean; restored: boolean;
+      work: { width: number; height: number }; frameWidth: number; frameHeight: number;
+    }> } }).__cgpTest;
+    if (!hook?.exerciseWindow) throw new Error("Desktop window exercise is missing.");
+    return hook.exerciseWindow();
   });
-  console.log("CGP desktop content fit: " + JSON.stringify(sized));
-  assert.deepEqual(sized.applied, [sized.targetW, sized.targetH], JSON.stringify(sized));
-  if (Math.floor(sized.work.width - sized.frameWidth) >= 1100 && Math.floor(sized.work.height - sized.frameHeight) >= 720) {
-    assert.deepEqual(sized.applied, [1100, 720], "The display can fit 1100x720. " + JSON.stringify(sized));
+  console.log("CGP desktop content fit: " + JSON.stringify(exercised));
+  assert.deepEqual([exercised.width, exercised.height], [exercised.targetWidth, exercised.targetHeight], JSON.stringify(exercised));
+  if (Math.floor(exercised.work.width - exercised.frameWidth) >= 1100 && Math.floor(exercised.work.height - exercised.frameHeight) >= 720) {
+    assert.deepEqual([exercised.width, exercised.height], [1100, 720], "The display can fit 1100x720. " + JSON.stringify(exercised));
   }
   const expectWindowManager = process.platform !== "linux" || process.env.CGP_DESKTOP_WM === "1";
   if (expectWindowManager) {
-    const frame = await app.evaluate(async ({ BrowserWindow, screen }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error("No desktop window.");
-      const wait = (event: "minimize" | "restore" | "maximize" | "unmaximize") => new Promise<void>((resolveEvent, rejectEvent) => {
-        const timer = setTimeout(() => {
-          const size = win.getContentSize();
-          rejectEvent(new Error(event + " event did not arrive"
-            + " minimized=" + String(win.isMinimized())
-            + " maximized=" + String(win.isMaximized())
-            + " size=" + size.join("x")
-            + " bounds=" + JSON.stringify(win.getBounds())));
-        }, 5000);
-        const done = () => {
-          clearTimeout(timer);
-          resolveEvent();
-        };
-        if (event === "minimize") win.once("minimize", done);
-        else if (event === "restore") win.once("restore", done);
-        else if (event === "maximize") win.once("maximize", done);
-        else win.once("unmaximize", done);
-      });
-      const work = screen.getDisplayMatching(win.getBounds()).workArea;
-      const content = win.getContentSize();
-      const bounds = win.getBounds();
-      const frameWidth = Math.max(0, bounds.width - content[0]);
-      const frameHeight = Math.max(0, bounds.height - content[1]);
-      const smallW = Math.min(960, Math.max(320, Math.floor(work.width - frameWidth - 48)));
-      const smallH = Math.min(640, Math.max(240, Math.floor(work.height - frameHeight - 48)));
-      win.unmaximize();
-      await new Promise<void>((resolveSmall) => {
-        const timer = setTimeout(resolveSmall, 800);
-        const check = () => {
-          const size = win.getContentSize();
-          if (Math.round(size[0]) === smallW && Math.round(size[1]) === smallH) {
-            clearTimeout(timer);
-            win.removeListener("resize", check);
-            resolveSmall();
-          }
-        };
-        win.on("resize", check);
-        win.setContentSize(smallW, smallH);
-        check();
-      });
-      const minimizedEvent = wait("minimize");
-      win.minimize();
-      await minimizedEvent;
-      const minimized = win.isMinimized();
-      const restoredEvent = wait("restore");
-      win.restore();
-      await restoredEvent;
-      const maximizedEvent = wait("maximize");
-      win.maximize();
-      await maximizedEvent;
-      const maximized = win.isMaximized();
-      const unmaximizeEvent = wait("unmaximize");
-      win.unmaximize();
-      await unmaximizeEvent;
-      return { minimized, maximized, restored: !win.isMinimized() && !win.isMaximized() };
-    });
-    assert.equal(frame.minimized, true, "minimize event arrived but isMinimized was false");
-    assert.equal(frame.maximized, true, "maximize event arrived but isMaximized was false");
-    assert.equal(frame.restored, true);
+    assert.equal(exercised.minimized, true, "minimize event arrived but isMinimized was false");
+    assert.equal(exercised.maximized, true, "maximize event arrived but isMaximized was false");
+    assert.equal(exercised.restored, true);
   } else {
-    const frame = await app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error("No desktop window.");
-      win.minimize();
-      const minimized = win.isMinimized();
-      if (minimized) win.restore();
-      win.maximize();
-      const maximized = win.isMaximized();
-      if (maximized) win.unmaximize();
-      return { minimized, maximized, restored: !win.isMinimized() && !win.isMaximized() };
-    });
-    console.log("desktop frame without a window manager: " + JSON.stringify(frame));
+    console.log("desktop frame without a window manager: " + JSON.stringify({
+      minimized: exercised.minimized,
+      maximized: exercised.maximized,
+      restored: exercised.restored,
+    }));
   }
   const status = await page.evaluate(async () => {
     const response = await fetch("/api/status");

@@ -7,12 +7,13 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseStrictJson } from "../src/packages/package-format.ts";
 import { validateReleasePackageDirectory } from "../src/packages/package-directory.ts";
-import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompositionLease, releaseCompositionLease, listCompositionLeases } from "../src/packages/local-store.ts";
+import { readLocalCatalog, registerStagedPackage, verifyLocalStore, acquireCompositionLease, releaseCompositionLease, listCompositionLeases, resolveLocalPackage } from "../src/packages/local-store.ts";
 import { createProjectLock, resolveProjectLock, snapshotProjectLock } from "../src/packages/project-lock.ts";
 import { validateProfile } from "../src/foundations/profile.ts";
 import { isModuleId } from "../src/foundations/manifest.ts";
 import { sceneError, type SceneDocument } from "../src/modules/scene.ts";
 import { writeGameExport } from "./write-export.ts";
+import { discoverInstalledProviders, manifestDiscoveryRecord, readAuthoringDocument } from "../src/modules/installed-providers.ts";
 
 export type ConsoleApiOptions = {
   storeDirectory?: string;
@@ -259,6 +260,46 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
         json(response, 200, { ok: true, schema: catalog.schema, entries: catalog.entries, verification: "not-checked" });
         return;
       }
+      if (method === "GET" && pathname === "/api/providers") {
+        const catalog = readLocalCatalog(config.storeDirectory);
+        if (catalog.entries.length === 0) {
+          json(response, 200, { ok: true, providers: [] });
+          return;
+        }
+        const report = await verifyLocalStore(config.storeDirectory);
+        const failed = new Set(report.errors.map((item) => item.moduleId + "\0" + item.version));
+        const manifests: NonNullable<ReturnType<typeof manifestDiscoveryRecord>>[] = [];
+        for (const entry of catalog.entries) {
+          if (failed.has(entry.moduleId + "\0" + entry.version)) continue;
+          try {
+            const resolved = await resolveLocalPackage(config.storeDirectory, entry.moduleId, entry.version);
+            if (!resolved) continue;
+            const parsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json"))), "manifest.json");
+            if (!parsed.ok) continue;
+            const record = manifestDiscoveryRecord(parsed.value);
+            if (!record || record.manifest.moduleId !== entry.moduleId || record.manifest.version !== entry.version) continue;
+            const authoringPath = join(resolved.objectDirectory, "authoring.json");
+            if (existsSync(authoringPath)) {
+              const info = lstatSync(authoringPath);
+              if (info.isSymbolicLink() || !info.isFile() || info.size > 65536) continue;
+              const authoring = parseStrictJson(new Uint8Array(readFileSync(authoringPath)), "authoring.json");
+              if (!authoring.ok) continue;
+              const surface = readAuthoringDocument(authoring.value);
+              if (!surface || surface.capability !== "cgp.scene") continue;
+              record.surface = surface;
+            }
+            manifests.push(record);
+          } catch {
+            continue;
+          }
+        }
+        const providers = discoverInstalledProviders(manifests.map((item) => item.manifest), "cgp.scene", "^1.0.0").map((choice) => {
+          const record = manifests.find((item) => item.manifest.moduleId === choice.moduleId && item.manifest.version === choice.version);
+          return { ...choice, surface: record?.surface };
+        });
+        json(response, 200, { ok: true, providers });
+        return;
+      }
       if (method === "GET" && pathname === "/api/store/verify") {
         const report = await verifyLocalStore(config.storeDirectory);
         json(response, 200, { ok: true, integrityOk: report.errors.length === 0, ...report });
@@ -417,6 +458,75 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
       if (method === "POST") {
         requireLocalSameOrigin(request);
         const body = await requestBody(request, pathname === "/api/project/scene" || pathname === "/api/project/export" ? 1024 * 1024 : BODY_LIMIT);
+        if (pathname === "/api/providers/session") {
+          if (sessions.size >= SESSION_CAP) throw new Error("Release a stored session before opening another. This console keeps at most " + SESSION_CAP + ".");
+          const moduleId = body.moduleId;
+          const version = body.version;
+          if (typeof moduleId !== "string" || !isModuleId(moduleId) || typeof version !== "string" || version.length < 1 || version.length > 32) {
+            throw new Error("Installed provider pin is invalid.");
+          }
+          const report = await verifyLocalStore(config.storeDirectory);
+          if (report.errors.some((item) => item.moduleId === moduleId && item.version === version)) {
+            throw new Error("Installed provider did not verify.");
+          }
+          const resolved = await resolveLocalPackage(config.storeDirectory, moduleId, version);
+          if (!resolved) throw new Error("Installed provider is not in the store.");
+          const manifestParsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json"))), "manifest.json");
+          if (!manifestParsed.ok) throw new Error(manifestParsed.error);
+          const record = manifestDiscoveryRecord(manifestParsed.value);
+          if (!record || record.manifest.moduleId !== moduleId || record.manifest.version !== version) {
+            throw new Error("Installed provider manifest does not match the store.");
+          }
+          const descriptorParsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "cgp-package.json"))), "cgp-package.json");
+          if (!descriptorParsed.ok) throw new Error(descriptorParsed.error);
+          const descriptor = descriptorParsed.value as { runtime?: { kind?: string; entry?: string } };
+          const kind = descriptor.runtime?.kind;
+          const entryName = descriptor.runtime?.entry;
+          if ((kind !== "javascript-esm" || entryName !== "module.mjs") && (kind !== "wasm-core" || entryName !== "module.wasm")) {
+            throw new Error("Installed provider runtime is not a supported package entry.");
+          }
+          const artifactInfo = lstatSync(join(resolved.objectDirectory, entryName));
+          if (artifactInfo.isSymbolicLink() || !artifactInfo.isFile()) throw new Error("Installed provider artifact is not a regular file.");
+          const bytes = new Uint8Array(readFileSync(join(resolved.objectDirectory, entryName)));
+          const lease = await acquireCompositionLease(config.storeDirectory, [resolved.entry.packageTreeDigest]);
+          const sessionId = randomUUID();
+          const session: LiveSession = {
+            sessionId,
+            leaseId: lease.leaseId,
+            token: lease.token,
+            totalBytes: bytes.byteLength,
+            trust: "pending",
+            releaseState: "idle",
+            modules: [{
+              moduleId,
+              version,
+              runtime: kind,
+              artifactDigest: resolved.entry.artifactDigest,
+              manifest: manifestParsed.value,
+              bytes,
+              files: [],
+            }],
+          };
+          sessions.set(sessionId, session);
+          json(response, 200, {
+            ok: true,
+            sessionId,
+            trust: session.trust,
+            totalBytes: session.totalBytes,
+            byteLimit: SNAPSHOT_LIMIT,
+            platformModuleIds: ["org.cgp.runtime-shell"],
+            modules: session.modules.map((item) => ({
+              moduleId: item.moduleId,
+              version: item.version,
+              runtime: item.runtime,
+              artifactDigest: item.artifactDigest,
+              byteLength: item.bytes.byteLength,
+              manifest: item.manifest,
+            })),
+            resources: [],
+          });
+          return;
+        }
         if (pathname === "/api/project/lock") {
           if (body.mode !== "create" && body.mode !== "update") throw new Error("Lockfile mode must be create or update.");
           if (!config.lockPath) throw new Error("Project lockfile path is not configured. Start with --lock <cgp.lock.json>.");
@@ -487,15 +597,40 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
           const problem = sceneError(body.scene);
           if (problem) throw new Error(problem);
           if (!Array.isArray(body.modules)) throw new Error("Export modules are missing.");
-          const modules = body.modules.map((item) => {
-            const row = item as { moduleId?: unknown; version?: unknown };
+          const modules = [];
+          for (const item of body.modules) {
+            const row = item as { moduleId?: unknown; version?: unknown; fromStore?: unknown };
             if (!row || typeof row.moduleId !== "string" || !isModuleId(row.moduleId) || typeof row.version !== "string" || row.version.length < 1 || row.version.length > 32) {
               throw new Error("Export module pin is invalid.");
             }
-            return { moduleId: row.moduleId, version: row.version };
-          });
+            if (row.fromStore !== true) {
+              modules.push({ moduleId: row.moduleId, version: row.version });
+              continue;
+            }
+            const resolved = await resolveLocalPackage(config.storeDirectory, row.moduleId, row.version);
+            if (!resolved) throw new Error("Export module is not a verified installed package.");
+            const manifestParsed = parseStrictJson(new Uint8Array(readFileSync(join(resolved.objectDirectory, "manifest.json"))), "manifest.json");
+            if (!manifestParsed.ok) throw new Error(manifestParsed.error);
+            const record = manifestDiscoveryRecord(manifestParsed.value);
+            if (!record || record.manifest.moduleId !== row.moduleId || record.manifest.version !== row.version) {
+              throw new Error("Export module manifest does not match the store.");
+            }
+            const artifact = join(resolved.objectDirectory, "module.mjs");
+            const info = lstatSync(artifact);
+            if (info.isSymbolicLink() || !info.isFile() || info.size < 1 || info.size > 2 * 1024 * 1024) {
+              throw new Error("Export module artifact is not a regular file.");
+            }
+            const fileName = row.moduleId + ".mjs";
+            modules.push({ moduleId: row.moduleId, version: row.version, fileName, source: new Uint8Array(readFileSync(artifact)) });
+          }
           const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Exported scene";
-          await writeGameExport(dir, { name, modules, scene: body.scene as SceneDocument }, { replaceOwned: body.replaceOwned === true });
+          const actions = Array.isArray(body.actions) ? body.actions.filter((item): item is string => typeof item === "string") : undefined;
+          await writeGameExport(dir, {
+            name,
+            modules,
+            scene: body.scene as SceneDocument,
+            ...(actions && actions.length > 0 ? { actions } : {}),
+          }, { replaceOwned: body.replaceOwned === true });
           json(response, 200, { ok: true, path: dir, entry: "player.mjs" });
           return;
         }

@@ -127,8 +127,6 @@ jobs:
   desktop-pack:
     name: windows portable pack
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -176,8 +174,76 @@ jobs:
             dist/desktop-pack/diagnostics/portable/startup.log
             dist/desktop-pack/diagnostics/install/install-result.json
           if-no-files-found: error
+
+  release:
+    name: unsigned windows prerelease
+    needs: [test, studio, activation, desktop, desktop-pack]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Download the qualified Windows build
+        uses: actions/download-artifact@v6
+        with:
+          name: CGP-windows
+          path: dist/desktop-pack
+      - name: Require this commit and a successful WIT run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const row = JSON.parse(readFileSync("dist/desktop-pack/build-provenance.json", "utf8"));
+            if (row.source !== process.env.GITHUB_SHA) {
+              console.error("provenance source " + row.source + " != " + process.env.GITHUB_SHA);
+              process.exit(1);
+            }
+            if (row.signed !== false || row.unsigned !== true) {
+              console.error("qualified artifact is not labeled unsigned");
+              process.exit(1);
+            }
+            const sums = readFileSync("dist/desktop-pack/SHA256SUMS", "utf8");
+            if (!sums.includes("CGP-portable.exe") || !sums.includes("CGP-setup.exe")) {
+              console.error(sums);
+              process.exit(1);
+            }
+          '
+          ok=0
+          for i in $(seq 1 40); do
+            row="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow wit-prototype.yml --commit "$GITHUB_SHA" --limit 10 --json status,conclusion,headSha)"
+            echo "$row"
+            decision=0
+            node -e '
+              const runs = JSON.parse(process.argv[1] || "[]");
+              const sha = process.argv[2];
+              if (!Array.isArray(runs) || runs.length === 0) process.exit(2);
+              if (runs.some((item) => item.headSha !== sha)) process.exit(3);
+              if (runs.some((item) => item.conclusion === "failure" || item.conclusion === "cancelled")) process.exit(4);
+              if (runs.some((item) => item.status !== "completed")) process.exit(2);
+              if (!runs.every((item) => item.conclusion === "success")) process.exit(4);
+            ' "$row" "$GITHUB_SHA" || decision=$?
+            if [ "$decision" = "0" ]; then
+              ok=1
+              break
+            fi
+            if [ "$decision" = "3" ] || [ "$decision" = "4" ]; then
+              echo "WIT verification did not pass for $GITHUB_SHA"
+              exit 1
+            fi
+            sleep 30
+          done
+          if [ "$ok" != "1" ]; then
+            echo "WIT prototype did not succeed for $GITHUB_SHA"
+            exit 1
+          fi
       - name: Publish unsigned development prerelease
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,7 +257,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --prerelease \
             --title "CGP unsigned development build ${GITHUB_SHA}" \
-            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. This job created the release only after the portable smoke and the NSIS install, launch, and uninstall steps succeeded." \
+            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. Publication waited until the foundations jobs and the WIT prototype workflow succeeded for this commit. The Windows smoke and NSIS steps are part of the desktop-pack job that uploaded CGP-windows." \
             dist/desktop-pack/CGP-portable.exe \
             dist/desktop-pack/CGP-setup.exe \
             dist/desktop-pack/SHA256SUMS \

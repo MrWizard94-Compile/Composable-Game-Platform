@@ -4,7 +4,7 @@ import { callService } from "../../src/foundations/dispatch.ts";
 import { resolveProfile, validateProfile } from "../../src/foundations/profile.ts";
 import { captureSave, restoreSave, type SaveDocument } from "../../src/foundations/save.ts";
 import { createBrowserWasmBackend } from "../../src/foundations/wasm-browser.ts";
-import { CATALOG, moduleIdOf, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
+import { CATALOG, moduleIdOf, packagesFor, toPackage, type CatalogEntry } from "../../src/modules/registry.ts";
 import { PROFILES } from "../../src/modules/profiles.ts";
 import { advanceSimulation, readSimulation, seedSimulation } from "../../src/modules/sim.ts";
 import { clockIntervalMs, takeFixedSteps, type RuntimeClock } from "../../src/modules/schedule.ts";
@@ -12,7 +12,7 @@ import { frameError, type Frame } from "../../src/modules/frame.ts";
 import { paintFrame } from "./frame-view.ts";
 import { renderWorld } from "./world-view.ts";
 import { editScene, entityAt, historyOf, sceneError, scenePreview, type SceneDocument, type SceneHistory } from "../../src/modules/scene.ts";
-import { providerChoices, type ManifestLike } from "../../src/modules/provider-select.ts";
+import { providerChoices, type ManifestLike, type ModuleSurface } from "../../src/modules/provider-select.ts";
 import { afterLaunchFailure, stopAvailable } from "../../src/modules/launch-guard.ts";
 import { audibleGain, emptyMix, releaseVoice, setPaused, startVoice, type MixBus } from "../../src/modules/audio-mix.ts";
 import { actionFromGamepad, type GamepadBinding } from "../../src/modules/input-map.ts";
@@ -240,8 +240,14 @@ function catalogManifests(): ManifestLike[] {
   });
 }
 let sceneProviderId = "";
+type InstalledProvider = { profileId: string; moduleId: string; name: string; version: string; surface?: ModuleSurface };
+let installedSceneProviders: InstalledProvider[] = [];
+let storedPlatformIds: string[] = [];
+let seedLaunchScene = false;
 function sceneProviderOptions() {
-  return providerChoices(PROFILES, catalogManifests(), "cgp.scene", "^1.0.0");
+  const bundled = providerChoices(PROFILES, catalogManifests(), "cgp.scene", "^1.0.0");
+  const extra = installedSceneProviders.filter((item) => !bundled.some((choice) => choice.moduleId === item.moduleId && choice.version === item.version));
+  return [...bundled, ...extra];
 }
 function resolvedSceneProvider(): string {
   const options = sceneProviderOptions();
@@ -257,6 +263,8 @@ function profileProvidesCapability(profileId: string, capability: string): boole
   return providerChoices(PROFILES.filter((item) => item.id === profileId), catalogManifests(), capability, "^1.0.0").length === 1;
 }
 function surfaceComponents(providerId: string) {
+  const installed = installedSceneProviders.find((item) => item.profileId === providerId);
+  if (installed?.surface?.capability === "cgp.scene") return installed.surface.components;
   const choice = sceneProviderOptions().find((item) => item.profileId === providerId);
   if (!choice) return [];
   const entry = CATALOG.find((item) => moduleIdOf(item.manifest) === choice.moduleId);
@@ -656,7 +664,11 @@ async function bootRuntime(): Promise<void> {
     runtimeActions = [];
     return;
   }
-  const seedInput = profileHasScene() && launchScene ? { scene: launchScene } : {};
+  const seedInput = seedLaunchScene && launchScene
+    ? { scene: launchScene }
+    : profileHasScene() && launchScene
+      ? { scene: launchScene }
+      : {};
   const seeded = await callService(activeComposition, "runtime.seed", seedInput);
   if (!seeded.ok) {
     await failLaunch(seeded.reason ?? "Runtime seed failed.");
@@ -824,6 +836,8 @@ async function releaseStored(): Promise<void> {
         if (storedSessionId === id) {
           storedSessionId = undefined;
           storedTrust = "none";
+          storedPlatformIds = [];
+          seedLaunchScene = false;
           pendingModules = undefined;
           releaseFailed = false;
           try { sessionStorage.removeItem(SESSION_KEY); } catch { /* private mode */ }
@@ -916,6 +930,8 @@ async function launchStored() {
     );
     storedSessionId = opened.sessionId;
     storedTrust = "pending";
+    storedPlatformIds = [];
+    seedLaunchScene = false;
     pendingModules = opened.modules;
     sessionResources = opened.resources ?? [];
     sessionBytes = opened.totalBytes;
@@ -946,7 +962,13 @@ async function authorizeStored(): Promise<void> {
       body: JSON.stringify({ sessionId: storedSessionId, trust: "trusted-development" }),
     });
     storedTrust = "authorized";
-    const packages = await loadStoredPackages(storedSessionId, pendingModules);
+    const loaded = await loadStoredPackages(storedSessionId, pendingModules);
+    if (storedPlatformIds.some((id) => id !== "org.cgp.runtime-shell")) {
+      throw new Error("Installed preview only adds the public runtime shell. This is not a sandbox.");
+    }
+    const shell = storedPlatformIds.length > 0 ? packagesFor(storedPlatformIds) : [];
+    if (storedPlatformIds.length > 0 && shell.length !== storedPlatformIds.length) throw new Error("The public runtime shell is not available.");
+    const packages = [...shell, ...loaded];
     await finishStored(packages, started, total, 32 * 1024 * 1024);
   } catch (error2) {
     lanternPhase = "Refused";
@@ -1120,6 +1142,12 @@ async function ensureScene(): Promise<void> {
   if (sceneLoaded) return;
   sceneLoaded = true;
   try {
+    const providers = await apiRequest<{ ok?: boolean; providers?: InstalledProvider[] }>("/api/providers");
+    installedSceneProviders = providers.providers ?? [];
+  } catch {
+    installedSceneProviders = [];
+  }
+  try {
     const result = await apiRequest<{ ok?: boolean; error?: string; exists?: boolean; scene?: unknown }>("/api/project/scene");
     if (result.exists && result.scene) {
       const problem = sceneError(result.scene);
@@ -1147,14 +1175,18 @@ async function saveScene(): Promise<void> {
 async function exportScene(): Promise<void> {
   if (!profileDraft && !projectError) await refreshProjectData();
   const providerId = resolvedSceneProvider();
+  const installed = installedSceneProviders.find((item) => item.profileId === providerId);
   const profile = PROFILES.find((item) => item.id === providerId);
-  if (!profile) {
+  if (!profile && !installed) {
     sceneNote = "Choose a scene provider before exporting.";
     render();
     return;
   }
   try {
-    const payload = { name: world.current.name, scene: world.current, modules: profile.profile.modules };
+    const modules = installed
+      ? [{ moduleId: installed.moduleId, version: installed.version, fromStore: true }]
+      : profile!.profile.modules;
+    const payload = { name: world.current.name, scene: world.current, modules };
     let result: { ok?: boolean; path?: string };
     try {
       result = await apiRequest<{ ok?: boolean; path?: string }>("/api/project/export", {
@@ -1181,11 +1213,66 @@ async function exportScene(): Promise<void> {
   }
   render();
 }
+async function playInstalled(installed: InstalledProvider): Promise<void> {
+  if (busy) return;
+  busy = true;
+  compositionNotes = [];
+  activeView = "play";
+  runtimeTitle = installed.name;
+  lanternPhase = "Opening";
+  lanternNote = "Opening installed provider " + installed.moduleId + ".";
+  render();
+  try {
+    if (releaseFailed) {
+      lanternPhase = "Refused";
+      lanternNote = "The previous release failed. Retry Stop before opening another session. The session id was kept.";
+      return;
+    }
+    if (activeComposition?.runtimeActive && !activeComposition.quiesced) await activeComposition.shutdown();
+    activeComposition = undefined;
+    pauseClock();
+    await releaseStored();
+    if (releaseFailed) {
+      lanternPhase = "Refused";
+      lanternNote = "Release failed. The session id was kept. Retry Stop.";
+      return;
+    }
+    const opened = await apiRequest<{ ok?: boolean; sessionId: string; totalBytes: number; byteLimit: number; platformModuleIds?: string[]; modules: SessionModule[] }>(
+      "/api/providers/session",
+      { method: "POST", body: JSON.stringify({ moduleId: installed.moduleId, version: installed.version }) },
+    );
+    storedSessionId = opened.sessionId;
+    storedTrust = "pending";
+    storedPlatformIds = opened.platformModuleIds ?? [];
+    pendingModules = opened.modules;
+    sessionResources = [];
+    sessionBytes = opened.totalBytes;
+    seedLaunchScene = true;
+    launchScene = JSON.parse(JSON.stringify(world.current)) as SceneDocument;
+    playSource = "stored";
+    try { sessionStorage.setItem(SESSION_KEY, opened.sessionId); } catch { /* private mode */ }
+    lanternPhase = "Authorize";
+    lanternNote = "Trusted development execution. This is not a sandbox. Authorize before " + installed.moduleId + " is fetched or imported.";
+  } catch (error2) {
+    lanternPhase = "Refused";
+    lanternNote = error2 instanceof Error ? error2.message : String(error2);
+    compositionNotes.push(lanternNote);
+    await releaseStored();
+  } finally {
+    busy = false;
+    render();
+  }
+}
 async function playScene(): Promise<void> {
   if (!profileDraft && !projectError) await refreshProjectData();
   const providerId = resolvedSceneProvider();
   const profile = PROFILES.find((item) => item.id === providerId);
   if (!profile) {
+    const installed = installedSceneProviders.find((item) => item.profileId === providerId);
+    if (installed) {
+      await playInstalled(installed);
+      return;
+    }
     sceneNote = sceneProviderOptions().length
       ? "Choose a scene provider. The studio does not pick between packages that provide cgp.scene."
       : "No bundled profile provides cgp.scene.";
@@ -1193,6 +1280,8 @@ async function playScene(): Promise<void> {
     return;
   }
   selectedProfileId = profile.id;
+  seedLaunchScene = false;
+  storedPlatformIds = [];
   launchScene = JSON.parse(JSON.stringify(world.current)) as SceneDocument;
   await hydrateSceneImages();
   activeView = "play";

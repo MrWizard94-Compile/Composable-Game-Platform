@@ -1,30 +1,16 @@
 /**
  * Standalone scene player. esbuild bundles this file into an export folder.
  * It reads the sibling export documents and does not open the authoring workspace.
+ * Each action is one caller-driven step. This is not a Windows game and it does not include Node.
  */
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { IN_PROCESS_POLICY } from "../foundations/backend.ts";
-import { callService } from "../foundations/dispatch.ts";
-import { compose } from "../foundations/host.ts";
-import { packagesFor } from "./registry.ts";
+import { runExportSession } from "./export-session.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
-const spec = JSON.parse(readFileSync(join(root, "cgp-export.json"), "utf8")) as {
-  name?: string;
-  modules?: { moduleId: string }[];
-};
-const scene = JSON.parse(readFileSync(join(root, "scene.json"), "utf8"));
-const ids = Array.isArray(spec.modules) ? spec.modules.map((item) => item.moduleId) : [];
-const composition = await compose(packagesFor(ids), { policy: IN_PROCESS_POLICY, profileName: spec.name ?? "export" });
-const seeded = await callService(composition, "runtime.seed", { scene });
-if (!seeded.ok) throw new Error(seeded.reason ?? "Export seed failed.");
-const acted = await callService(composition, "runtime.act", { action: "step" });
-if (!acted.ok) throw new Error(acted.reason ?? "Export step failed.");
-const status = await callService(composition, "runtime.status", {});
-const detail = status.ok && status.output && typeof status.output === "object" && "detail" in status.output
-  ? String((status.output as { detail?: unknown }).detail ?? "")
-  : "";
-await composition.shutdown();
-console.log(JSON.stringify({ name: spec.name ?? "export", detail, modules: ids.length }));
+const identity = JSON.parse(readFileSync(resolve(root, "cgp-export.json"), "utf8")) as { interactive?: boolean };
+const lines = identity.interactive === true
+  ? readFileSync(0, "utf8").split(/\r?\n/).map((item) => item.trim()).filter((item) => item.length > 0)
+  : [];
+console.log(await runExportSession(root, lines.length > 0 ? lines : undefined));

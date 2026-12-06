@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { defaultSettings, runShutdown, settingsError, type DesktopSettings } from "./lifecycle.ts";
+import { exerciseDesktopWindow } from "./window-exercise.ts";
 import {
   openProjectDirectory,
   rememberProject,
@@ -507,7 +508,9 @@ void app.whenReady().then(async () => {
       __cgpTest: {
         openProject: (directory: string) => bindProject(openProjectDirectory(directory)),
         createProject: (directory: string) => bindProject(writeBlankProject(directory)),
-        project: () => currentProject,
+        exerciseWindow: () => exerciseDesktopWindow(window, screen, {
+          requireWindowManager: process.platform !== "linux" || process.env.CGP_DESKTOP_WM === "1",
+        }),
       },
     });
   }
@@ -522,101 +525,7 @@ void app.whenReady().then(async () => {
         await new Promise((resolveWait) => setTimeout(resolveWait, 100));
       }
       if (!ready) throw new Error("Studio did not publish a shutdown hook.");
-      const frame = await new Promise<{ minimized: boolean; maximized: boolean; restored: boolean; width: number; height: number; targetWidth: number; targetHeight: number }>((resolveFrame, rejectFrame) => {
-        const work = screen.getDisplayMatching(window.getBounds()).workArea;
-        window.setPosition(work.x, work.y);
-        const content = window.getContentSize();
-        const bounds = window.getBounds();
-        const frameWidth = Math.max(0, bounds.width - content[0]);
-        const frameHeight = Math.max(0, bounds.height - content[1]);
-        const fitted = screen.getDisplayMatching(window.getBounds()).workArea;
-        const targetWidth = Math.max(1, Math.min(1100, Math.floor(fitted.width - frameWidth)));
-        const targetHeight = Math.max(1, Math.min(720, Math.floor(fitted.height - frameHeight)));
-        const round = (size: number[]) => [Math.round(size[0] ?? 0), Math.round(size[1] ?? 0)];
-        const fail = (message: string): never => {
-          throw new Error(message + " work=" + fitted.width + "x" + fitted.height + " frame=" + frameWidth + "x" + frameHeight);
-        };
-        const wait = (event: "minimize" | "restore" | "maximize" | "unmaximize") => new Promise<void>((resolveEvent, rejectEvent) => {
-          const timer = setTimeout(() => {
-            const size = window.getContentSize();
-            rejectEvent(new Error(event + " event did not arrive"
-              + " minimized=" + String(window.isMinimized())
-              + " maximized=" + String(window.isMaximized())
-              + " size=" + size.join("x")
-              + " bounds=" + JSON.stringify(window.getBounds())));
-          }, 5000);
-          const done = () => {
-            clearTimeout(timer);
-            resolveEvent();
-          };
-          if (event === "minimize") window.once("minimize", done);
-          else if (event === "restore") window.once("restore", done);
-          else if (event === "maximize") window.once("maximize", done);
-          else window.once("unmaximize", done);
-        });
-        void (async () => {
-          window.setPosition(work.x, work.y);
-          const smallW = Math.min(960, Math.max(320, Math.floor(fitted.width - frameWidth - 48)));
-          const smallH = Math.min(640, Math.max(240, Math.floor(fitted.height - frameHeight - 48)));
-          window.unmaximize();
-          await new Promise<void>((resolveSmall) => {
-            const timer = setTimeout(resolveSmall, 800);
-            const check = () => {
-              const size = round(window.getContentSize());
-              if (size[0] === smallW && size[1] === smallH) {
-                clearTimeout(timer);
-                window.removeListener("resize", check);
-                resolveSmall();
-              }
-            };
-            window.on("resize", check);
-            window.setContentSize(smallW, smallH);
-            check();
-          });
-          const minimizeEvent = wait("minimize");
-          window.minimize();
-          await minimizeEvent;
-          const minimized = window.isMinimized();
-          if (!minimized) fail("minimize event fired but the window did not stay minimized");
-          const restoreEvent = wait("restore");
-          window.restore();
-          await restoreEvent;
-          const maximizeEvent = wait("maximize");
-          window.maximize();
-          await maximizeEvent;
-          const maximized = window.isMaximized();
-          if (!maximized) fail("maximize event fired but the window did not stay maximized");
-          const unmaximizeEvent = wait("unmaximize");
-          window.unmaximize();
-          await unmaximizeEvent;
-          const resized = await new Promise<number[]>((resolveSize) => {
-            const timer = setTimeout(() => resolveSize(round(window.getContentSize())), 1500);
-            const check = () => {
-              const size = round(window.getContentSize());
-              if (size[0] === targetWidth && size[1] === targetHeight) {
-                clearTimeout(timer);
-                window.removeListener("resize", check);
-                resolveSize(size);
-              }
-            };
-            window.on("resize", check);
-            window.setContentSize(targetWidth, targetHeight);
-            check();
-          });
-          if (resized[0] !== targetWidth || resized[1] !== targetHeight) {
-            fail("content size " + resized.join("x") + " != " + targetWidth + "x" + targetHeight);
-          }
-          resolveFrame({
-            minimized,
-            maximized,
-            restored: !window.isMinimized() && !window.isMaximized(),
-            width: resized[0] ?? 0,
-            height: resized[1] ?? 0,
-            targetWidth,
-            targetHeight,
-          });
-        })().catch(rejectFrame);
-      });
+      const frame = await exerciseDesktopWindow(window, screen, { requireWindowManager: true });
       if (!frame.restored) throw new Error("The window was not restored after minimize and maximize.");
       writeSmoke({ ok: true, title: window.getTitle(), ...frame });
       desktopLog("smoke ok");
