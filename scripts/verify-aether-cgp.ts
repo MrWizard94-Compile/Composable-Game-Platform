@@ -4,10 +4,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SLOT_KINDS } from "../src/foundations/slots.ts";
+import { computePackageTreeDigest } from "../src/packages/package-format.ts";
 import { computeProjectProfileDigest } from "../src/packages/project-lock.ts";
 import type { CompositionProfile } from "../src/foundations/profile.ts";
 
-const PINNED_AETHER_SHA = "4a86c735f8c1ff42c31c3cff399dd5e239cd7961";
+const PINNED_AETHER_SHA = "90d18661502efc3ab3947314e0fb1a164b4c93a1";
 const cgpRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function resolveAetherRoot(): string {
@@ -54,12 +55,28 @@ dup_direct = rt.base.call_text(
     "OP=migrate_save\\nschema=save.v1\\nschema=save.v1\\nmoduleId=org.cgp.x\\ncontent_len=3\\nabc",
 )
 
+tree_a = rt.hash_and_verify_package_tree([("a.txt", "a\\nb")])
+tree_b = rt.hash_and_verify_package_tree([("a.txt", "ab\\n")])
+tree_bin = rt.hash_and_verify_package_tree([
+    ("assets/chart.json", "line1\\r\\nline2\\n"),
+    ("module.wasm", bytes([0x00, 0x61, 0x73, 0x6D, 0x0D, 0x0A, 0xFF])),
+])
+coll_refused = False
+try:
+    rt.hash_and_verify_package_tree([("Assets/a.txt", "1"), ("assets/b.txt", "2")])
+except CgpHostError:
+    coll_refused = True
+
 print(json.dumps({
     "digests": digests,
     "vision": vision,
     "tricky_save": tricky_save,
     "inj_refused": inj_refused,
     "dup_direct": dup_direct,
+    "tree_a": tree_a,
+    "tree_b": tree_b,
+    "tree_bin": tree_bin,
+    "coll_refused": coll_refused,
 }))
 `;
 
@@ -78,6 +95,10 @@ const result = JSON.parse(stdout) as {
   tricky_save: { schema: string; content_len: string; payload: string };
   inj_refused: boolean;
   dup_direct: string;
+  tree_a: string;
+  tree_b: string;
+  tree_bin: string;
+  coll_refused: boolean;
   vision: {
     cgp_swept_aabb: { hit_solid: string; x: string };
     cgp_save_migration: { schema: string; migrated_from: string; content_len: string };
@@ -102,6 +123,17 @@ assert.equal(result.tricky_save.payload, "line1\nschema=save.v0\npayload=fake");
 assert.equal(result.inj_refused, true);
 assert.equal(result.dup_direct, "ERR:save.duplicate_header_field");
 assert.equal(result.vision.cgp_guest_activation.status, "ACTIVE");
+const tsTreeA = computePackageTreeDigest([{ path: "a.txt", bytes: Buffer.from("a\nb", "utf8") }]);
+const tsTreeB = computePackageTreeDigest([{ path: "a.txt", bytes: Buffer.from("ab\n", "utf8") }]);
+const tsTreeBin = computePackageTreeDigest([
+  { path: "assets/chart.json", bytes: Buffer.from("line1\r\nline2\n", "utf8") },
+  { path: "module.wasm", bytes: Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x0a, 0xff]) },
+]);
+assert.notEqual(tsTreeA, tsTreeB);
+assert.equal(result.tree_a, tsTreeA);
+assert.equal(result.tree_b, tsTreeB);
+assert.equal(result.tree_bin, tsTreeBin);
+assert.equal(result.coll_refused, true);
 assert.equal(result.vision.games.drill.PHASE, "win");
 assert.equal(result.vision.games.lantern.PHASE, "win");
 assert.equal(result.vision.games.moor.PHASE, "berthed");
@@ -113,6 +145,7 @@ console.log(
       schema: "cgp.aether-bridge/v1",
       pinned_aether_sha: PINNED_AETHER_SHA,
       digests_verified: Object.keys(profilesToCheck).length,
+      package_tree_verified: true,
       games_verified: ["drill", "lantern", "moor", "relay"],
     },
     null,
