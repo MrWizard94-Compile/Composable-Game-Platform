@@ -1,0 +1,32 @@
+name: aether-cgp-rebuild
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: MrWizard94-Compile/Aether
+          ref: 4a86c735f8c1ff42c31c3cff399dd5e239cd7961
+          path: .aether-upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install development dependencies
+        run: npm ci --no-fund --no-audit
+      - name: Typecheck CGP with live Aether bridge script
+        run: npx tsc -p tsconfig.foundations.json --noEmit
+      - name: Verify live CGP-in-Aether differential parity
+        env:
+          AETHER_CHECKOUT: ${{ github.workspace }}/.aether-upstream
+        run: node --experimental-strip-types scripts/verify-aether-cgp.ts --aether-root "${{ github.workspace }}/.aether-upstream"
