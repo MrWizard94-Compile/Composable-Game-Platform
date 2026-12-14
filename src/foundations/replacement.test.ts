@@ -24,12 +24,11 @@ type Options = {
 function packages(options: Options = {}): ModulePackage[] {
   function counter(id: string, name: string, version: string, main: boolean): ModulePackage {
     const slot = "example." + name;
-    const contractVersion = main ? options.contractVersion ?? "1.0.0" : "1.0.0";
     return {
       manifest: {
         moduleId: id, name, version, moduleApi: "^1.0.0",
         save: { version: main ? options.saveVersion ?? "1.0.0" : "1.0.0" },
-        exposesSlots: [{ slotId: slot, contract: slot, contractVersion, kind: "service", required: true }],
+        connectsTo: [{ slot, contract: slot + "/1" }],
       },
       implementation: {
         register(ctx) {
@@ -49,16 +48,20 @@ function packages(options: Options = {}): ModulePackage[] {
       },
     };
   }
-  // Self-contributions require an explicit connection. Keep the two modules
-  // independent, so the proof can observe an unaffected service.
-  const items = [counter(target, "counter", options.version ?? "1.0.0", true),
-    counter(other, "independent", options.otherVersion ?? "1.0.0", false)];
-  for (const item of items) {
-    const manifest = item.manifest as { exposesSlots: { slotId: string; contract: string }[]; connectsTo?: unknown };
-    const slot = manifest.exposesSlots[0]!;
-    manifest.connectsTo = [{ slot: slot.slotId, contract: slot.contract + "/1" }];
+  function owner(name: string, version: string): ModulePackage {
+    const slot = "example." + name;
+    return { manifest: {
+      moduleId: "org.example." + name + "-owner", name: name + " owner",
+      version: "1.0.0", moduleApi: "^1.0.0",
+      exposesSlots: [{ slotId: slot, contract: slot, contractVersion: version, kind: "service", required: true }],
+    } };
   }
-  return items;
+  return [
+    owner("counter", options.contractVersion ?? "1.0.0"),
+    owner("independent", "1.0.0"),
+    counter(target, "counter", options.version ?? "1.0.0", true),
+    counter(other, "independent", options.otherVersion ?? "1.0.0", false),
+  ];
 }
 async function start(options: Options = {}): Promise<CompositionResult> {
   const result = await compose(packages(options), { policy: IN_PROCESS_POLICY });

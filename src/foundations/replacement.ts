@@ -1,6 +1,7 @@
 import { analyzeModuleImpact, type ModuleImpactReport } from "./impact.ts";
 import { backendOf, runExclusive, sessionOf, type CompositionResult, type ResolvedModule } from "./host.ts";
 import { inProcessBackend } from "./backend.ts";
+import { encodeAbiJson } from "./abi.ts";
 import { captureSave, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
@@ -125,9 +126,14 @@ export async function rehearseReplacement(
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   if (!checkpoint.ok || checkpoint.notices.length !== 0) return refuse("replacement.checkpoint");
   // Copy before queuing so later caller mutations do not alter this rehearsal.
-  const document = JSON.parse(JSON.stringify(checkpoint.document)) as SaveDocument;
-  if (document.foundationsApi !== current.foundationsApi || document.fingerprint !== current.fingerprint ||
-      document.profileName !== current.profileName || !complete(current, document)) return refuse("replacement.checkpoint");
+  const encoded = encodeAbiJson(checkpoint.document);
+  if (!encoded.ok) return refuse("replacement.checkpoint");
+  let document: SaveDocument;
+  try {
+    document = JSON.parse(encoded.json) as SaveDocument;
+    if (!document || document.foundationsApi !== current.foundationsApi || document.fingerprint !== current.fingerprint ||
+        document.profileName !== current.profileName || !complete(current, document)) return refuse("replacement.checkpoint");
+  } catch { return refuse("replacement.checkpoint"); }
   const expectedState = state(document);
   return runExclusive(candidate, async (): Promise<ReplacementRehearsal> => {
     const checked = reviewReplacement(current, candidate, moduleId);
