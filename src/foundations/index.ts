@@ -61,3 +61,6 @@ export type { Diagnostic, PhaseName, PhaseRecord } from "./diagnostics.ts";
 
 export { analyzeModuleImpact } from "./impact.ts";
 export type { ImpactEdge, ModuleImpactReport } from "./impact.ts";
+
+export { reviewReplacement, rehearseReplacement } from "./replacement.ts";
+export type { ReplacementReview, ReplacementRehearsal } from "./replacement.ts";

@@ -2,6 +2,8 @@
 
 **Product direction:** Composable Modularized Software Platform (CMSP), formerly CGP. Existing identifiers remain compatible. [ADR 0021](adr/0021-cmsp-identity-and-module-impact.md) records the scoped name migration and candidate declared module impact analysis; full integration acceptance is pending.
 
+**Replacement milestone (candidate):** [ADR 0022](adr/0022-qualified-replacement-rehearsal.md) adds strict release-contract review and a side-by-side checkpoint rehearsal for trusted compositions. It does not switch the active runtime; integration checks are pending.
+
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 
 ## Implemented

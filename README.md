@@ -6,6 +6,10 @@ Lantern Court is the first reference game. It is assembled from modules on the s
 
 This repository is separate from STRATA. Existing CGP interfaces, package identifiers and executable branding remain compatible during the name migration. See [ADR 0021](docs/adr/0021-cmsp-identity-and-module-impact.md) for the migration boundary and the read-only module impact API.
 
+## Module replacement research
+
+The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. This is a candidate implementation, not live replacement or a security boundary.
+
 ## CGP browser console
 
 Run the branded local console against a local content store and a project profile:
