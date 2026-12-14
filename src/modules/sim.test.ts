@@ -6,6 +6,7 @@ import { callService } from "../foundations/dispatch.ts";
 import { isAbiHandle } from "../foundations/abi.ts";
 import { compose, moduleMemory, type ModulePackage } from "../foundations/host.ts";
 import { captureSave, restoreSave } from "../foundations/save.ts";
+import { beginScopedMaintenance } from "../foundations/scoped-maintenance.ts";
 import { createWasmBackend, type WasmBackend } from "../foundations/wasm-backend.ts";
 import { runBrowserSimulationCheck } from "../../scripts/browser-wasm.ts";
 import { boundGuest } from "./org.cgp.sim-bound/guest.ts";
@@ -1319,3 +1320,69 @@ function breakingSubscriber(): ModulePackage {
     },
   };
 }
+
+it("keeps a maintenance fence out of open and queued simulation transactions, including failure cleanup", { timeout: 15000 }, async () => {
+  const wasm = createWasmBackend();
+  let mark!: () => void;
+  const entered = new Promise<void>(resolve => { mark = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const stall = stalling(mark, gate);
+  // Refuse the first stage after the opening mark. Subsequent attempts pass
+  // through, so a stranded mark would be observable on the second transaction.
+  let failFirst = true;
+  stall.implementation = {
+    register(ctx) {
+      ctx.contribute("sim.systems", {
+        id: "stall", order: 25,
+        async payload(input: unknown) {
+          mark();
+          await gate;
+          if (failFirst) {
+            failFirst = false;
+            throw Error("controlled step failure");
+          }
+          return input;
+        },
+      });
+    },
+  };
+  const result = await open([...packagesFor([...SIM_IDS]), stall], wasm, "maintenance-step");
+  try {
+    await plant(result, { id: "e1", x: 0, y: 0 }, { id: "e2", x: 10, y: 0 });
+    const request = { tick: 1, delta: 1, inputs: DRIVES };
+    const first = advanceSimulation(result, request);
+    // The step may be queued but has already acquired its admission.
+    assert.throws(() => beginScopedMaintenance(result, ["org.cgp.sim-ledger"]), /steps to settle/);
+    await entered;
+    const second = advanceSimulation(result, request);
+    assert.throws(() => beginScopedMaintenance(result, ["org.cgp.sim-ledger"]), /steps to settle/);
+    release();
+    const failed = await first;
+    assert.equal(failed.ok, false);
+    if (!failed.ok) assert.match(failed.reason, /controlled step failure/);
+    const completed = await second;
+    assert.equal(completed.ok, true, completed.ok ? "" : completed.reason);
+    const before = await captureSave(result);
+    assert.equal(before.ok, true);
+    assert.deepEqual(slice(before.document, "org.cgp.sim-ledger"), { tick: 1, entities: at(1) });
+    const fence = beginScopedMaintenance(result, ["org.cgp.sim-ledger"]);
+    try {
+      assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+      const blocked = await advanceSimulation(result, { ...request, tick: 2 });
+      assert.equal(blocked.ok, false);
+      if (!blocked.ok) assert.match(blocked.reason, /scoped maintenance/);
+      const seed = await seedSimulation(result, { id: "e3", x: 3, y: 4 });
+      assert.equal(seed.ok, false);
+      if (!seed.ok) assert.match(seed.reason, /scoped maintenance/);
+    } finally { fence.resume(); }
+    assert.deepEqual(await captureSave(result), before);
+    const next = await advanceSimulation(result, { ...request, tick: 2 });
+    assert.equal(next.ok, true, next.ok ? "" : next.reason);
+    const after = await captureSave(result);
+    assert.deepEqual(slice(after.document, "org.cgp.sim-ledger"), { tick: 2, entities: at(2) });
+  } finally {
+    release();
+    try { await result.shutdown(); } finally { await wasm.dispose(); }
+  }
+});

@@ -4,12 +4,12 @@ import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
 type Fence = { slots: Set<string> };
-type Ledger = { operations: Set<Operation>; fence?: Fence };
+type Ledger = { operations: Set<Operation>; admittedSteps: number; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
   let value = ledgers.get(result);
   if (!value) {
-    value = { operations: new Set() };
+    value = { operations: new Set(), admittedSteps: 0 };
     ledgers.set(result, value);
   }
   return value;
@@ -38,6 +38,23 @@ export function admitScopedOperation(result: CompositionResult, slotId?: string)
 }
 export const MAINTENANCE_REASON = "Dispatch route is fenced for scoped maintenance.";
 
+/** Internal admission for a caller-owned multi-operation transaction.
+ * Acquire before queueing and release only after its final commit/abort.
+ * A transaction and scoped fence never coexist; no nested bypass authority.
+ * This deliberately pauses even otherwise independent multi-operation steps.
+ */
+export function admitScopedStep(result: CompositionResult): (() => void) | undefined {
+  const state = ledger(result);
+  if (state.fence) return undefined;
+  state.admittedSteps += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    state.admittedSteps -= 1;
+  };
+}
+
 export type ScopedDrainReport = { status: "drained" | "pending" | "inactive"; pending: number };
 export type ScopedMaintenance = {
   readonly modules: readonly string[];
@@ -53,7 +70,8 @@ export type ScopedMaintenance = {
  * admitted before closure. Shared slots are fenced as a whole.
  * Caller is trusted, owns the composition and keeps its graph stable.
  * This is a dispatch boundary, not module suspension or an execution sandbox.
- * Do not use it to authorize live cutover, direct calls, step or lifecycle hooks.
+ * Cooperative multi-operation callers can register with admitScopedStep.
+ * Do not use it to authorize live cutover, raw execution or lifecycle hooks.
  */
 export function beginScopedMaintenance(result: CompositionResult, changed: readonly string[]): ScopedMaintenance {
   if (!live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result)) {
@@ -61,6 +79,7 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
   }
   const state = ledger(result);
   if (state.fence) throw Error("Scoped maintenance is already held.");
+  if (state.admittedSteps !== 0) throw Error("Scoped maintenance requires admitted multi-operation steps to settle.");
   const impact = analyzeModuleImpact(result, changed);
   const modules = new Set(impact.reviewRequired);
   const slots = new Set<string>();

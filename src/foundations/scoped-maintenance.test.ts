@@ -4,7 +4,7 @@ import { compose, type ModulePackage } from "./host.ts";
 import { IN_PROCESS_POLICY } from "./backend.ts";
 import { callService, publish, runPipeline } from "./dispatch.ts";
 import { captureSave, restoreSave } from "./save.ts";
-import { beginScopedMaintenance } from "./scoped-maintenance.ts";
+import { admitScopedStep, beginScopedMaintenance } from "./scoped-maintenance.ts";
 
 const owner = "org.example.owner";
 const target = "org.example.target";
@@ -150,5 +150,30 @@ test("maintenance refuses unknown targets, invalid waits, and inactive compositi
     assert.equal((await fence.drain(0)).status, "inactive");
     fence.resume();
     assert.throws(() => beginScopedMaintenance(f.result, [target]), /live composition/);
+  } finally { await f.result.shutdown(); }
+});
+
+test("multi-operation admissions exclude maintenance until every step settles", async () => {
+  const f = await fixture();
+  try {
+    const first = admitScopedStep(f.result);
+    const second = admitScopedStep(f.result);
+    assert.ok(first && second);
+    try {
+      assert.throws(() => beginScopedMaintenance(f.result, [target]), /steps to settle/);
+      first();
+      first();
+      assert.throws(() => beginScopedMaintenance(f.result, [target]), /steps to settle/);
+      second();
+      const fence = beginScopedMaintenance(f.result, [target]);
+      try {
+        assert.equal(admitScopedStep(f.result), undefined);
+        assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+        assert.equal((await callService(f.result, other, null)).ok, true);
+      } finally { fence.resume(); }
+      const later = admitScopedStep(f.result);
+      assert.ok(later);
+      later();
+    } finally { first(); second(); }
   } finally { await f.result.shutdown(); }
 });

@@ -10,7 +10,7 @@
 
 **R4 integrated:** [ADR 0025](adr/0025-explicit-versioned-state-migration.md) adds explicit, lossless version-bound state migration rehearsal. It preserves the strict same-schema route.
 
-**R5 candidate:** [ADR 0026](adr/0026-scoped-dispatch-admission-and-drain.md) adds a scoped public dispatch fence, admission tracking and bounded drain. CI pending; not full execution quiescence.
+**R5 candidate:** [ADR 0026](adr/0026-scoped-dispatch-admission-and-drain.md) adds a scoped public dispatch fence, admission tracking, bounded drain and cooperative multi-operation exclusion for simulation transactions. CI pending; not full execution quiescence.
 
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 

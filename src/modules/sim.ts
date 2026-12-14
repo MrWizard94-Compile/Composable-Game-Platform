@@ -1,5 +1,6 @@
 import type { CompositionResult } from "../foundations/host.ts";
 import { runExclusive } from "../foundations/host.ts";
+import { admitScopedStep } from "../foundations/scoped-maintenance.ts";
 import { callService, publish, runPipeline, type PipelineStage, type ServiceReport } from "../foundations/dispatch.ts";
 
 /**
@@ -85,8 +86,19 @@ function refused(reason: string, stages: SimStage[] = []): SimStep {
   return { ok: false, reason, stages };
 }
 
-function enqueue<T>(result: CompositionResult, body: () => Promise<T>): Promise<T> {
-  return runExclusive(result, body);
+const STEP_FENCED = "Simulation step refused during scoped maintenance.";
+
+function enqueue<T>(result: CompositionResult, body: () => Promise<T>, blocked: () => T): Promise<T> {
+  // Admit the entire transaction before queueing. Otherwise a fence could
+  // reject commit or abort after the ledger's opening mark had been acquired.
+  const release = admitScopedStep(result);
+  if (!release) return Promise.resolve(blocked());
+  try {
+    return runExclusive(result, body).finally(release);
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 function stagesOf(stages: readonly PipelineStage[]): SimStage[] {
@@ -137,13 +149,13 @@ export function seedSimulation(
   result: CompositionResult,
   entity: SimEntity,
 ): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
-  return enqueue(result, async () => {
+  return enqueue<{ ok: true; id: string } | { ok: false; reason: string }>(result, async () => {
     const seeded = await callService(result, "sim.seed", entity);
     if (!seeded.ok) return { ok: false, reason: serviceReason(seeded) };
     const id = asRecord(seeded.output)?.id;
     if (typeof id !== "string") return { ok: false, reason: "Simulation seed did not return an id." };
     return { ok: true, id };
-  });
+  }, () => ({ ok: false, reason: STEP_FENCED }));
 }
 
 export async function readSimulation(
@@ -252,5 +264,5 @@ async function advanceBody(result: CompositionResult, request: SimStepRequest): 
 }
 
 export function advanceSimulation(result: CompositionResult, request: SimStepRequest): Promise<SimStep> {
-  return enqueue(result, () => advanceBody(result, request));
+  return enqueue(result, () => advanceBody(result, request), () => refused(STEP_FENCED));
 }
