@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
+import { consoleFixture } from "./console-fixture.ts";
 import { IN_PROCESS_POLICY } from "../foundations/backend.ts";
 import { callService } from "../foundations/dispatch.ts";
 import { compose, type ModuleImplementation } from "../foundations/host.ts";
@@ -16,17 +16,6 @@ import { createConsoleServer } from "../../scripts/serve-console.ts";
 import { CATALOG, moduleIdOf, packagesFor } from "./registry.ts";
 import { discoverInstalledProviders, manifestDiscoveryRecord, readAuthoringDocument } from "./installed-providers.ts";
 import { emptyScene } from "./scene.ts";
-
-function makeWritable(directory: string): void {
-  if (!existsSync(directory)) return;
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) makeWritable(path);
-    try { chmodSync(path, entry.isDirectory() ? 0o755 : 0o644); } catch { /* a raced cleanup */ }
-  }
-  try { chmodSync(directory, 0o755); } catch { /* a raced cleanup */ }
-}
 
 function sourceFor(version: string, mark: string): { manifest: string; module: string; authoring: string } {
   return {
@@ -114,6 +103,7 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
       port,
       method,
       path,
+      signal: AbortSignal.timeout(30_000),
       headers: {
         host: "127.0.0.1:" + String(port),
         origin: "http://127.0.0.1:" + String(port),
@@ -121,6 +111,7 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
       },
     }, (res) => {
       const chunks: Buffer[] = [];
+      res.on("error", rejectRequest);
       res.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
       res.on("end", () => resolveRequest({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
     });
@@ -133,14 +124,15 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
 test("an installed provider is discovered from its manifest, locked, replaced, and only then executed", async (t) => {
   assert.equal(CATALOG.some((item) => moduleIdOf(item.manifest) === "org.example.range"), false);
   assert.equal(packagesFor(["org.example.range"]).length, 0);
-  const root = mkdtempSync(join(tmpdir(), "cgp-installed-"));
+  const previousTrace = process.env.CGP_IMPORT_TRACE;
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.CGP_IMPORT_TRACE;
+    else process.env.CGP_IMPORT_TRACE = previousTrace;
+  });
+  const fixture = consoleFixture(t, "cgp-installed-");
+  const root = fixture.root;
   const trace = join(root, "trace.txt");
   process.env.CGP_IMPORT_TRACE = trace;
-  t.after(() => {
-    delete process.env.CGP_IMPORT_TRACE;
-    makeWritable(root);
-    rmSync(root, { recursive: true, force: true });
-  });
   const store = join(root, "store");
   const firstStage = await stagePackage(root, "1.0.0", "one");
   const first = await registerStagedPackage(firstStage, store);
@@ -172,8 +164,7 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   writeFileSync(profilePath, JSON.stringify(profile, null, 2) + "\n");
   writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
   const server = createConsoleServer({ storeDirectory: store, profilePath, lockPath });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
-  t.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
+  await fixture.listen(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
   const listed = JSON.parse((await request(address.port, "GET", "/api/providers")).text) as { providers: { moduleId: string; version: string; surface?: { components?: { type?: string }[] } }[] };
@@ -235,7 +226,8 @@ test("an installed provider is discovered from its manifest, locked, replaced, a
   assert.equal(existsSync(join(exportDir, "org.cgp.runtime-shell.manifest.json")), true);
   assert.equal(existsSync(join(exportDir, "packages/org.example.range/authoring.json")), true);
   assert.match(readFileSync(join(exportDir, "packages/org.example.range/authoring.json"), "utf8"), /"type": "range"/);
-  const played = spawnSync(process.execPath, [join(exportDir, "player.mjs")], { encoding: "utf8" });
+  const played = spawnSync(process.execPath, [join(exportDir, "player.mjs")], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
+  assert.ifError(played.error);
   assert.equal(played.status, 0, played.stderr);
   assert.match(played.stdout, /Win/);
   assert.match(played.stdout, /one/);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { consoleFixture } from "./console-fixture.ts";
 import { buildReleasePackage } from "../packages/release-pipeline.ts";
 import { registerStagedPackage } from "../packages/local-store.ts";
 import { createConsoleServer } from "../../scripts/serve-console.ts";
@@ -16,6 +16,7 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
       port,
       method,
       path,
+      signal: AbortSignal.timeout(30_000),
       headers: {
         host: "127.0.0.1:" + String(port),
         origin: "http://127.0.0.1:" + String(port),
@@ -23,6 +24,7 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
       },
     }, (res) => {
       const chunks: Buffer[] = [];
+      res.on("error", rejectRequest);
       res.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
       res.on("end", () => resolveRequest({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
     });
@@ -47,8 +49,8 @@ async function stage(root: string, name: string, manifest: unknown, source: stri
 }
 
 test("composition keeps an unrelated pin and restores the profile when the lock write fails", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "cgp-compose-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = consoleFixture(t, "cgp-compose-");
+  const root = fixture.root;
   const store = join(root, "store");
   await registerStagedPackage(await buildShell(root), store);
   await registerStagedPackage(await stage(root, "range-1", rangeManifest("1.0.0"), rangeSource("one")), store);
@@ -57,8 +59,7 @@ test("composition keeps an unrelated pin and restores the profile when the lock 
   const profilePath = join(root, "project.json");
   const lockPath = join(root, "project.cgp.lock.json");
   const server = createConsoleServer({ storeDirectory: store, profilePath, lockPath });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
-  t.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
+  await fixture.listen(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
 
@@ -89,8 +90,8 @@ test("composition keeps an unrelated pin and restores the profile when the lock 
 });
 
 test("composition follows a transitive requirement and will not drop an extra capability", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "cgp-compose-next-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = consoleFixture(t, "cgp-compose-next-");
+  const root = fixture.root;
   const store = join(root, "store");
   await registerStagedPackage(await buildShell(root), store);
   await registerStagedPackage(await stage(root, "mid", plainManifest("org.example.mid", "cgp.mid", [{ capability: "runtime.shell", version: "^1.0.0" }]), "export const implementation = { register() {} };\n"), store);
@@ -102,8 +103,7 @@ test("composition follows a transitive requirement and will not drop an extra ca
   const profilePath = join(root, "project.json");
   const lockPath = join(root, "project.cgp.lock.json");
   const server = createConsoleServer({ storeDirectory: store, profilePath, lockPath });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
-  t.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
+  await fixture.listen(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Server did not bind a port.");
   const leaf = await request(address.port, "POST", "/api/project/composition", { moduleId: "org.example.leaf", version: "1.0.0" });
