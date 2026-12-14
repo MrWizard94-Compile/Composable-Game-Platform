@@ -1,6 +1,5 @@
-import { resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import type { CaptureReport } from "../foundations/save.ts";
@@ -110,10 +109,12 @@ export async function openLockedWasmBaseline(
 export async function prepareLockedWasmReplacement(
   current: ProjectActivation, profileInput: unknown, lockInput: unknown, moduleId: string,
 ): Promise<LockedReplacementCandidate> {
-  const owner = baselines.get(current);
-  if (!owner || !live(current) || owner.pending || backendOf(current.composition) !== owner.backend) {
+  const registered = baselines.get(current);
+  if (!registered || !live(current) || registered.pending || backendOf(current.composition) !== registered.backend) {
     throw Error("Locked replacement requires an available adapter-owned baseline.");
   }
+  // Capture a nonoptional owner for the nested asynchronous cleanup function.
+  const owner: Baseline = registered;
   const selection = exactSelection(owner.store, profileInput, lockInput);
   if (selection.profile.profileId !== current.profileId ||
       selection.modules.length !== current.modules.length) throw Error("Replacement project identity differs.");
@@ -144,6 +145,7 @@ export async function prepareLockedWasmReplacement(
   let rehearsal: Promise<LockedReplacementReport> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
+  let shutdownReportedError = false;
 
   function close(): Promise<void> {
     if (closed) return Promise.resolve();
@@ -151,7 +153,10 @@ export async function prepareLockedWasmReplacement(
     closing = (async () => {
       const stopped = await candidate.shutdown();
       const usage = selectedBackend.resourceUsage();
-      if (stopped.diagnostics.some(row => row.severity === "error") ||
+      // A repeated ProjectActivation shutdown returns an empty diagnostic list.
+      // Preserve the first observed lifecycle failure rather than clearing it.
+      shutdownReportedError ||= stopped.diagnostics.some(row => row.severity === "error");
+      if (shutdownReportedError ||
           selectedBackend.openSessions() !== 0 || usage.guests !== 0 ||
           usage.memoryBytes !== 0 || usage.binaryBytes !== 0 || existsSync(lease)) {
         throw Error("Replacement candidate cleanup was not verified.");
