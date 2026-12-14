@@ -12,7 +12,7 @@
 
 **R5 candidate:** [ADR 0026](adr/0026-scoped-dispatch-admission-and-drain.md) adds a scoped public dispatch fence, admission tracking, bounded drain and cooperative multi-operation exclusion for simulation transactions, guarded host session admission, and read-only fence-bound scoped checkpoint capture. CI pending; not full execution quiescence.
 
-**R6 preflight candidate:** [ADR 0027](adr/0027-fresh-scoped-transfer-preflight.md) rehearses fresh scoped state transfer and a pinned, bounded read-only service window in an exact-lock disposable candidate. No permanent route switch; combined CI and R5 integration pending.
+**R6 preflight candidate:** [ADR 0027](adr/0027-fresh-scoped-transfer-preflight.md) rehearses fresh scoped state transfer and a pinned, bounded read-only service window and finite retained service lease in an exact-lock private candidate. No permanent route switch; combined CI and R5 integration pending.
 
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 

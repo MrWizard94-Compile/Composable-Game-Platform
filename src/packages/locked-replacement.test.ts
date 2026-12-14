@@ -446,3 +446,95 @@ test("bounded read-only service handoff pins source through retirement and refus
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }
 });
+
+test("retained read-only lease preserves exclusive route ownership across separate calls and verifies release", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-retained-service-"));
+  try {
+    const { store, selection } = await setup(root, true);
+    const original = await selection("1.0.0");
+    const next = await selection("1.1.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      assert.equal((await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      })).ok, true);
+      const before = await captureSave(current.composition);
+      const qualification = { slotId: slot, cases: [{ input: null, expected: { count: 7 } }] };
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const workload = { slotId: slot, cases: [
+            { input: { request: 1 }, expected: { count: 7 } },
+            { input: { request: 2 }, expected: { count: 7 } },
+          ] };
+          assert.throws(() => candidate.retainServiceHandoff(fence, qualification, { ...workload, slotId: otherSlot }), /qualified slot/);
+          const opening = candidate.retainServiceHandoff(fence, qualification, workload);
+          workload.cases[0]!.expected.count = -1;
+          assert.equal(fence.resume(), false);
+          const opened = await opening;
+          assert.equal(opened.status, "retained", JSON.stringify(opened));
+          if (opened.status !== "retained") assert.fail("lease not retained");
+          const lease = opened.lease;
+          assert.equal(lease.totalRequests, 2);
+          assert.equal(readdirSync(leases).length, 2);
+          await assert.rejects(prepareLockedWasmReplacement(current, next.profile, next.lock, target), /available/);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+          const first = lease.next();
+          assert.deepEqual(await lease.next(), { status: "refused", reason: "busy" });
+          assert.deepEqual(await first, { status: "delivered", index: 0, output: { count: 7 } });
+          await read(current, otherSlot, 19);
+          assert.equal(fence.resume(), false);
+          assert.deepEqual(await lease.next(), { status: "delivered", index: 1, output: { count: 7 } });
+          assert.deepEqual(await lease.next(), { status: "refused", reason: "exhausted" });
+          const retired = await lease.release();
+          assert.equal(retired.candidateAfter.guests, 0);
+          assert.equal(retired.candidateAfter.memoryBytes, 0);
+          assert.equal(retired.candidateAfter.binaryBytes, 0);
+          assert.equal(retired.candidateLeaseReleased, true);
+          assert.deepEqual(await lease.release(), retired);
+          assert.deepEqual(await lease.next(), { status: "refused", reason: "closed" });
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+        } finally { await candidate.discard(); }
+
+        // Independent oracle failure retires and denies further requests; no
+        // original execution or automatic fallback is permitted.
+        const bad = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const opened = await bad.retainServiceHandoff(fence, qualification, {
+            slotId: slot, cases: [{ input: null, expected: { count: -1 } }],
+          });
+          if (opened.status !== "retained") assert.fail(JSON.stringify(opened));
+          assert.deepEqual(await opened.lease.next(), {
+            status: "failed", reason: "replacement.handoff-output", candidateLeaseReleased: true,
+          });
+          assert.deepEqual(await opened.lease.next(), { status: "refused", reason: "closed" });
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+        } finally { await bad.discard(); }
+
+        // Explicit release while a request is admitted stops new admission,
+        // then waits for that exact request to settle before retirement.
+        const racing = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const opened = await racing.retainServiceHandoff(fence, qualification, qualification);
+          if (opened.status !== "retained") assert.fail(JSON.stringify(opened));
+          const admitted = opened.lease.next();
+          const retiring = opened.lease.release();
+          assert.deepEqual(await opened.lease.next(), { status: "refused", reason: "closed" });
+          assert.equal(fence.resume(), false);
+          assert.equal((await admitted).status, "delivered");
+          assert.equal((await retiring).candidateAfter.guests, 0);
+        } finally { await racing.discard(); }
+      } finally { assert.equal(fence.resume(), true); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      await read(current, slot, 7);
+      await read(current, otherSlot, 19);
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});

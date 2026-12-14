@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
-import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, type ServiceHandoffPlan, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import type { CaptureReport } from "../foundations/save.ts";
 import { pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
@@ -36,6 +36,24 @@ export type LockedReplacementReport = {
   trial?: ReplacementTrialReport | null;
   replicaAfter?: ResourceUsage;
 };
+export type RetainedServiceReply =
+  | { status: "delivered"; index: number; output: unknown }
+  | { status: "refused"; reason: "busy" | "closed" | "exhausted" }
+  | { status: "failed"; reason: string; candidateLeaseReleased: true };
+export type RetainedServiceRelease = { candidateAfter: ResourceUsage; candidateLeaseReleased: true };
+export type RetainedServiceLease = Readonly<{
+  slotId: string;
+  modules: readonly ProjectActivationModuleIdentity[];
+  totalRequests: number;
+  /** Execute the next independently specified request, with no retry or fallback. */
+  next(): Promise<RetainedServiceReply>;
+  /** Stop admissions, wait for any admitted call, retire and unpin. */
+  release(): Promise<RetainedServiceRelease>;
+}>;
+export type RetainedServiceOpen =
+  | { status: "retained"; qualification: Extract<ReplacementRehearsal, { status: "service-handoff-matched" }>; lease: RetainedServiceLease }
+  | { status: "not-retained"; result: ReplacementRehearsal; candidateAfter: ResourceUsage; candidateLeaseReleased: true };
+
 export type LockedReplacementCandidate = {
   readonly modules: readonly ProjectActivationModuleIdentity[];
   /** Rehearse once, then retire the candidate even on refusal. */
@@ -48,6 +66,8 @@ export type LockedReplacementCandidate = {
   rehearseScoped(maintenance: ScopedMaintenance): Promise<LockedReplacementReport>;
   /** One bounded read-only service window; no ongoing route ownership. */
   rehearseServiceHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport>;
+  /** Qualify, then retain one private route for a second frozen, finite workload. */
+  retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -155,6 +175,9 @@ export async function prepareLockedWasmReplacement(
   const selectedBackend = backend(candidate);
   let used = false;
   let rehearsal: Promise<LockedReplacementReport> | undefined;
+  let retaining: Promise<RetainedServiceOpen> | undefined;
+  let retainedCall: Promise<RetainedServiceReply> | undefined;
+  let stopRetained = false;
   let closing: Promise<void> | undefined;
   let closed = false;
   let transferPin: ScopedMaintenancePin | undefined;
@@ -222,6 +245,75 @@ export async function prepareLockedWasmReplacement(
     return rehearsal;
   }
 
+  async function releaseRetained(): Promise<RetainedServiceRelease> {
+    stopRetained = true;
+    const pending = retainedCall;
+    if (pending) {
+      try { await pending; } catch { /* retry retirement, never restore admission */ }
+    }
+    await close();
+    return { candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+  }
+
+  function retainService(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen> {
+    const plan = freezeServiceHandoff(qualification);
+    const workload = freezeServiceHandoff(requests);
+    if (plan.slotId !== workload.slotId) throw Error("Retained service workload must use the qualified slot.");
+    if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
+    used = true;
+    retaining = (async (): Promise<RetainedServiceOpen> => {
+      let keep = false;
+      let result: ReplacementRehearsal;
+      try {
+        transferPin = pinScopedMaintenance(current.composition, maintenance);
+        // Keep the observer private; no composition or backend reference is
+        // returned by the lease.
+        const holder: { observer?: RetainedServiceObserver } = {};
+        result = transferPin
+          ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId,
+              maintenance, transferPin, plan, observe => { holder.observer = observe; })
+          : { status: "refused", reasons: ["replacement.scoped-source"] };
+        if (result.status === "service-handoff-matched" && holder.observer && transferPin?.valid()) {
+          const observer = holder.observer;
+          let index = 0;
+          const lease: RetainedServiceLease = Object.freeze({
+            slotId: plan.slotId, modules: candidate.modules, totalRequests: workload.cases.length,
+            next(): Promise<RetainedServiceReply> {
+              if (stopRetained || closed || closing) return Promise.resolve({ status: "refused", reason: "closed" });
+              if (retainedCall) return Promise.resolve({ status: "refused", reason: "busy" });
+              if (index === workload.cases.length) return Promise.resolve({ status: "refused", reason: "exhausted" });
+              const admitted = index++;
+              // Publish admission before invoking any asynchronous hook.
+              const pending = Promise.resolve().then(async (): Promise<RetainedServiceReply> => {
+                let observation: Awaited<ReturnType<RetainedServiceObserver>>;
+                try { observation = await observer(workload.cases[admitted]!); }
+                catch { observation = { ok: false, reason: "replacement.retained-call-error" }; }
+                if (!observation.ok) {
+                  stopRetained = true;
+                  await close();
+                  return { status: "failed", reason: observation.reason, candidateLeaseReleased: true };
+                }
+                return { status: "delivered", index: admitted, output: observation.output };
+              }).finally(() => { retainedCall = undefined; });
+              retainedCall = pending;
+              return pending;
+            },
+            release: releaseRetained,
+          });
+          keep = true;
+          return { status: "retained", qualification: result, lease };
+        }
+        if (result.status === "service-handoff-matched") {
+          result = { status: "discard-candidate", reasons: ["replacement.retained-authority"], notices: result.notices };
+        }
+      } finally {
+        if (!keep) await close();
+      }
+      return { status: "not-retained", result, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+    })();
+    return retaining;
+  }
+
   return Object.freeze({
     modules: candidate.modules,
     rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport> {
@@ -241,7 +333,14 @@ export async function prepareLockedWasmReplacement(
       const frozen = freezeServiceHandoff(plan);
       return run(undefined, undefined, undefined, maintenance, frozen);
     },
+    retainServiceHandoff: retainService,
     async discard(): Promise<void> {
+      if (retaining) {
+        stopRetained = true;
+        try { await retaining; } catch { /* retry retirement below */ }
+        await releaseRetained();
+        return;
+      }
       if (rehearsal) {
         try { await rehearsal; } catch { /* cleanup is retried below, not treated as a match */ }
       }

@@ -251,6 +251,11 @@ export function freezeServiceHandoff(input: unknown): ServiceHandoffPlan {
   return plan as ServiceHandoffPlan;
 }
 
+export type RetainedServiceObservation =
+  | { ok: true; output: unknown }
+  | { ok: false; reason: string };
+export type RetainedServiceObserver = (row: ServiceHandoffPlan["cases"][number]) => Promise<RetainedServiceObservation>;
+
 function readOnlyTarget(result: CompositionResult, slotId: string, moduleId: string): boolean {
   const slot = result.slots.find(row => row.slotId === slotId);
   const providers = result.contributions.filter(row => row.slotId === slotId);
@@ -268,6 +273,7 @@ function readOnlyTarget(result: CompositionResult, slotId: string, moduleId: str
 export async function rehearseScopedTransfer(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, maintenance: ScopedMaintenance,
   pin: ScopedMaintenancePin, handoff?: ServiceHandoffPlan,
+  retain?: (observer: RetainedServiceObserver) => void,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -326,26 +332,39 @@ export async function rehearseScopedTransfer(
           state(after.document) !== state({ ...before.document, slices: expected })) {
         return discard("replacement.scoped-state-mismatch");
       }
-      // The source remains fenced for the complete service window. No
-      // fallback, candidate route disclosure, or parallel source execution.
+      // Keep the same independent state expectation throughout the window.
+      // Qualification and retained execution share the same call oracle.
+      const expectedState = state({ ...before.document, slices: expected });
+      const authority = () => {
+        const checked = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+        return pin.valid() && checked.ok && canonical(checked) === canonical(review) &&
+          handoff !== undefined && readOnlyTarget(candidate, handoff.slotId, moduleId);
+      };
+      const checkState = async () => {
+        const unchanged = await captureSave(candidate);
+        return unchanged.ok && unchanged.notices.length === 0 && complete(candidate, unchanged.document) &&
+          state(unchanged.document) === expectedState;
+      };
+      const checkSource = async () => {
+        const again = await capturePinnedScopedCheckpoint(current, maintenance, pin);
+        return again.status === "captured" && canonical(again.checkpoint) === canonical(source.checkpoint);
+      };
+      const observe: RetainedServiceObserver = async row => {
+        if (!authority() || !handoff) return { ok: false, reason: "replacement.handoff-authority" };
+        const reply = await callService(candidate, handoff.slotId, JSON.parse(JSON.stringify(row.input)));
+        const output = reply.ok ? encodeAbiJson(reply.output) : undefined;
+        if (!reply.ok || reply.moduleId !== moduleId || !output?.ok ||
+            new TextEncoder().encode(output.json).byteLength > 256 * 1024 ||
+            canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
+          return { ok: false, reason: "replacement.handoff-output" };
+        }
+        if (!await checkState() || !authority()) return { ok: false, reason: "replacement.handoff-state" };
+        return { ok: true, output: JSON.parse(output.json) as unknown };
+      };
       if (handoff) {
         for (const row of handoff.cases) {
-          if (!pin.valid() || !readOnlyTarget(candidate, handoff.slotId, moduleId)) {
-            return discard("replacement.handoff-authority");
-          }
-          const reply = await callService(candidate, handoff.slotId, JSON.parse(JSON.stringify(row.input)));
-          const output = reply.ok ? encodeAbiJson(reply.output) : undefined;
-          if (!reply.ok || reply.moduleId !== moduleId || !output?.ok ||
-              new TextEncoder().encode(output.json).byteLength > 256 * 1024 ||
-              canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
-            return discard("replacement.handoff-output");
-          }
-          const unchanged = await captureSave(candidate);
-          notices.push(...unchanged.notices);
-          if (!pin.valid() || !unchanged.ok || unchanged.notices.length || !complete(candidate, unchanged.document) ||
-              state(unchanged.document) !== state({ ...before.document, slices: expected })) {
-            return discard("replacement.handoff-state");
-          }
+          const observation = await observe(row);
+          if (!observation.ok) return discard(observation.reason);
         }
       }
       // An old or released handle can never be substituted by a fresh fence.
@@ -358,6 +377,21 @@ export async function rehearseScopedTransfer(
       if (!final.ok || canonical(final) !== canonical(review)) return discard("replacement.changed");
       const common = { review, scope: [...scope], restored: [...transferred.applied].sort(cmp), notices };
       if (!pin.valid()) return discard("replacement.handoff-authority");
+      if (handoff && retain) {
+        // The adapter owns lifetime and serial admission. Before and after
+        // each retained request, independently verify the original boundary.
+        retain(row => runExclusive(candidate, async (): Promise<RetainedServiceObservation> => {
+          if (!authority() || !await checkSource() || !await checkState() || !authority()) {
+            return { ok: false, reason: "replacement.retained-precondition" };
+          }
+          const observed = await observe(row);
+          if (!observed.ok) return observed;
+          if (!await checkSource() || !authority()) {
+            return { ok: false, reason: "replacement.retained-source" };
+          }
+          return observed;
+        }, "service"));
+      }
       return handoff
         ? { status: "service-handoff-matched", ...common, slotId: handoff.slotId, calls: handoff.cases.length }
         : { status: "scoped-transfer-matched", ...common };
