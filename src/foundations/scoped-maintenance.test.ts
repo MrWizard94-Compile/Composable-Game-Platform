@@ -3,7 +3,7 @@ import test from "node:test";
 import { compose, sessionOf, type ModulePackage } from "./host.ts";
 import { IN_PROCESS_POLICY } from "./backend.ts";
 import { callService, publish, runPipeline } from "./dispatch.ts";
-import { captureSave, restoreSave } from "./save.ts";
+import { captureSave, captureScopedCheckpoint, restoreSave } from "./save.ts";
 import { admitScopedStep, beginScopedMaintenance } from "./scoped-maintenance.ts";
 
 const owner = "org.example.owner";
@@ -36,6 +36,8 @@ async function fixture() {
   let peerCalls = 0;
   let otherCalls = 0;
   let holdSave = false;
+  let invalidExport = false;
+  let otherExports = 0;
   const packages: ModulePackage[] = [
     { manifest: manifest(owner, { exposesSlots: [
       exposed(ask, "service"), exposed(pipe, "pipeline"), exposed(events, "subscriber"),
@@ -53,7 +55,7 @@ async function fixture() {
         },
         async exportState() {
           if (holdSave) { saveEntered.release(); await saveProceed.promise; }
-          return { calls };
+          return invalidExport ? { calls, invalid: undefined } : { calls };
         },
         importState() {},
       },
@@ -65,16 +67,16 @@ async function fixture() {
       } },
     },
     { manifest: manifest(isolatedOwner, { exposesSlots: [exposed(other, "service", { mutates: false })] }) },
-    { manifest: manifest(independent, { connectsTo: [connect(other)] }),
+    { manifest: manifest(independent, { connectsTo: [connect(other)], save: { version: "1.0.0" } }),
       implementation: { register(ctx) {
         ctx.contribute(other, { id: "independent", payload: () => ++otherCalls });
-      } },
+      }, exportState() { otherExports++; return { otherCalls }; }, importState() {} },
     },
   ];
   const result = await compose(packages, { policy: IN_PROCESS_POLICY });
   assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
   return { result, entered, proceed, saveEntered, saveProceed, holdSave: () => { holdSave = true; },
-    counts: () => ({ calls, peerCalls, otherCalls }) };
+    counts: () => ({ calls, peerCalls, otherCalls }), invalidExport: () => { invalidExport = true; }, otherExports: () => otherExports };
 }
 
 test("scoped fence drains admitted and queued service calls, blocks whole shared routes, leaves independent read-only service available", { timeout: 5000 }, async () => {
@@ -242,4 +244,82 @@ test("a direct release cannot produce a falsely drained maintenance session", as
     await sessionOf(f.result).release();
     assert.throws(() => beginScopedMaintenance(f.result, [target]), /unreleased session/);
   } finally { await f.result.shutdown(); }
+});
+
+test("scoped checkpoint requires a real drained handle and keeps only affected slices while independent service runs", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  const foreign = await fixture();
+  try {
+    const running = callService(f.result, ask, "hold");
+    await f.entered.promise;
+    const fence = beginScopedMaintenance(f.result, [target]);
+    try {
+      assert.equal((await captureScopedCheckpoint(f.result, fence)).status, "refused");
+      assert.equal((await captureScopedCheckpoint(foreign.result, fence)).status, "refused");
+      assert.equal((await captureScopedCheckpoint(f.result, { ...fence })).status, "refused");
+      f.proceed.release();
+      assert.equal((await running).ok, true);
+      assert.deepEqual(await fence.drain(500), { status: "drained", pending: 0 });
+      f.holdSave();
+      const capture = captureScopedCheckpoint(f.result, fence);
+      await f.saveEntered.promise;
+      assert.equal(fence.resume(), false);
+      assert.deepEqual(await fence.drain(0), { status: "pending", pending: 1 });
+      assert.equal((await captureScopedCheckpoint(f.result, fence)).status, "refused");
+      assert.equal((await captureSave(f.result)).ok, false);
+      assert.equal((await callService(f.result, other, null)).output, 1);
+      assert.equal((await callService(f.result, ask, null)).ok, false);
+      f.saveProceed.release();
+      const report = await capture;
+      assert.equal(report.status, "captured", JSON.stringify(report));
+      if (report.status !== "captured") assert.fail("scope not captured");
+      assert.deepEqual(report.checkpoint, {
+        kind: "scoped-checkpoint/1", foundationsApi: f.result.foundationsApi,
+        profileName: f.result.profileName, fingerprint: f.result.fingerprint,
+        modules: [owner, peer, target].sort(),
+        slices: [{ moduleId: target, version: "1.0.0", payload: { calls: 1 } }],
+      });
+      assert.equal(f.otherExports(), 0);
+      assert.equal(fence.resume(), true);
+      assert.equal((await restoreSave(f.result, report.checkpoint)).ok, false);
+      assert.equal((await captureScopedCheckpoint(f.result, fence)).status, "refused");
+      assert.equal((await callService(f.result, ask, "resumed")).ok, true);
+    } finally { f.proceed.release(); f.saveProceed.release(); fence.resume(); }
+  } finally {
+    f.proceed.release(); f.saveProceed.release();
+    await f.result.shutdown(); await foreign.result.shutdown();
+  }
+});
+
+test("scoped capture refuses graph changes, loses authority on shutdown, and never returns partial failed checkpoints", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  try {
+    const fence = beginScopedMaintenance(f.result, [target]);
+    const row = f.result.contributions.find(item => item.slotId === ask)!;
+    const payload = row.payload;
+    try {
+      row.payload = () => "substitution";
+      assert.equal((await fence.drain(0)).status, "inactive");
+      assert.equal((await captureScopedCheckpoint(f.result, fence)).status, "refused");
+    } finally { row.payload = payload; fence.resume(); }
+    const next = beginScopedMaintenance(f.result, [target]);
+    try {
+      f.invalidExport();
+      const failed = await captureScopedCheckpoint(f.result, next);
+      assert.equal(failed.status, "failed");
+      assert.equal("checkpoint" in failed, false);
+      assert.equal(failed.notices[0]?.code, "save.not-json");
+      assert.equal(next.resume(), true);
+    } finally { next.resume(); }
+    const last = beginScopedMaintenance(f.result, [target]);
+    f.holdSave();
+    const capture = captureScopedCheckpoint(f.result, last);
+    await f.saveEntered.promise;
+    await f.result.shutdown();
+    f.saveProceed.release();
+    const lost = await capture;
+    assert.equal(lost.status, "failed");
+    assert.equal("checkpoint" in lost, false);
+    assert.equal(last.resume(), false);
+  } finally { f.saveProceed.release(); await f.result.shutdown(); }
 });

@@ -3,7 +3,8 @@ import type { CompositionResult, LifecycleContext } from "./host.ts";
 import { FOUNDATIONS_API, backendOf, invokeAdmittedHook, moduleImplementation, moduleMemory, runExclusive } from "./host.ts";
 import { inSaveZone, runInSaveZone } from "./save-zone.ts";
 import { parseSemVer } from "./semver.ts";
-import { admitScopedOperation } from "./scoped-maintenance.ts";
+import { admitScopedCapture, admitScopedOperation, type ScopedMaintenance } from "./scoped-maintenance.ts";
+import { encodeAbiJson } from "./abi.ts";
 
 /**
  * A save document is a list of JSON slices. Each slice belongs to one module.
@@ -37,6 +38,19 @@ export type CaptureReport = {
   document: SaveDocument;
   notices: SaveNotice[];
 };
+
+/** A scoped checkpoint is intentionally not a full SaveDocument. */
+export type ScopedCheckpoint = {
+  kind: "scoped-checkpoint/1";
+  foundationsApi: string;
+  profileName: string;
+  fingerprint: string;
+  modules: string[];
+  slices: SaveSlice[];
+};
+export type ScopedCheckpointReport =
+  | { status: "captured"; checkpoint: ScopedCheckpoint; notices: [] }
+  | { status: "refused" | "failed"; notices: SaveNotice[] };
 
 export type RestoreReport = {
   ok: boolean;
@@ -132,13 +146,60 @@ export function captureSave(result: CompositionResult): Promise<CaptureReport> {
   return runExclusive(result, () => captureBody(result), "capture").finally(release);
 }
 
-async function captureBody(result: CompositionResult): Promise<CaptureReport> {
+/**
+ * Capture only the declared state of a drained, currently held fence.
+ * No restore or handoff authority is granted. Unaffected routes remain admitted.
+ * The owner must preserve graph identity and ensure export hooks are read-only.
+ */
+export async function captureScopedCheckpoint(
+  result: CompositionResult, maintenance: ScopedMaintenance,
+): Promise<ScopedCheckpointReport> {
+  const lease = admitScopedCapture(result, maintenance);
+  if (!lease) return { status: "refused", notices: [
+    notice("error", "save.maintenance", "Scoped capture requires this composition's held, drained and unchanged fence."),
+  ] };
+  const invalid = () => notice("error", "save.maintenance", "Scoped capture lost its maintenance boundary.");
+  try {
+    return await runExclusive(result, async (): Promise<ScopedCheckpointReport> => {
+      if (!lease.valid()) return { status: "failed", notices: [invalid()] };
+      const captured = await captureBody(result, lease);
+      if (!lease.valid()) return { status: "failed", notices: [...captured.notices, invalid()] };
+      if (!captured.ok || captured.notices.length !== 0) return { status: "failed", notices: captured.notices };
+      const actual = captured.document.slices;
+      if (actual.length !== lease.expected.length ||
+          lease.expected.some(row => actual.filter(slice =>
+            slice.moduleId === row.moduleId && slice.version === row.version).length !== 1)) {
+        return { status: "failed", notices: [notice("error", "save.maintenance", "Scoped capture slice coverage differs.")] };
+      }
+      const checkpoint: ScopedCheckpoint = {
+        kind: "scoped-checkpoint/1",
+        ...captured.document,
+        modules: [...lease.modules].sort(),
+      };
+      const encoded = encodeAbiJson(checkpoint);
+      if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) {
+        return { status: "failed", notices: [notice("error", "save.maintenance", "Scoped checkpoint exceeds bounded JSON contract.")] };
+      }
+      return { status: "captured", checkpoint, notices: [] };
+    }, "capture");
+  } catch {
+    return { status: "failed", notices: [notice("error", "save.maintenance", "Scoped capture did not complete.")] };
+  } finally { lease.release(); }
+}
+
+async function captureBody(
+  result: CompositionResult, scope?: { modules: ReadonlySet<string>; valid: () => boolean },
+): Promise<CaptureReport> {
   const reason = blocked(result);
   const document = emptyDocument(result);
   if (reason) return { ok: false, document, notices: [notice("error", "save.inactive", reason)] };
 
   const notices: SaveNotice[] = [];
   for (const moduleId of result.order) {
+    if (scope && !scope.valid()) return { ok: false, document, notices: [
+      ...notices, notice("error", "save.maintenance", "Scoped capture boundary changed."),
+    ] };
+    if (scope && !scope.modules.has(moduleId)) continue;
     const module = result.modules.find((item) => item.moduleId === moduleId);
     const version = module?.save?.version;
     if (!module || module.status !== "active" || !version) continue;
@@ -169,6 +230,14 @@ async function captureBody(result: CompositionResult): Promise<CaptureReport> {
       continue;
     }
     payload = exported.value;
+    if (scope) {
+      const encoded = encodeAbiJson(payload);
+      if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) {
+        notices.push(notice("error", "save.not-json", "Scoped slice is not bounded JSON.", moduleId));
+        continue;
+      }
+      payload = JSON.parse(encoded.json) as unknown;
+    }
     const cloned = jsonClone(payload);
     if (!cloned.ok) {
       notices.push(

@@ -3,7 +3,7 @@ import { analyzeModuleImpact } from "./impact.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
-type Fence = { slots: Set<string> };
+type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -79,15 +79,70 @@ export function invalidateScopedMaintenance(result: CompositionResult): void {
   if (state) delete state.fence;
 }
 
+/** Host metadata and payload identity witness, not an immutable graph or security proof. */
+function graphStamp(result: CompositionResult): string {
+  return JSON.stringify({
+    profileName: result.profileName, foundationsApi: result.foundationsApi,
+    fingerprint: result.fingerprint, backendId: result.backendId,
+    grants: result.grants, limitsEnforced: result.limitsEnforced,
+    order: result.order, modules: result.modules, slots: result.slots,
+    dependencies: result.dependencies,
+    contributions: result.contributions.map(({ slotId, moduleId, id, order }) => ({ slotId, moduleId, id, order })),
+  });
+}
+function graphWitness(result: CompositionResult): () => boolean {
+  const stamp = graphStamp(result);
+  const payloads = result.contributions.map(row => row.payload);
+  return () => {
+    try {
+      return graphStamp(result) === stamp && result.contributions.length === payloads.length &&
+        result.contributions.every((row, i) => Object.is(row.payload, payloads[i]));
+    } catch { return false; }
+  };
+}
+
 export type ScopedDrainReport = { status: "drained" | "pending" | "inactive"; pending: number };
 export type ScopedMaintenance = {
   readonly modules: readonly string[];
   readonly slots: readonly string[];
   /** Pending on timeout; the fence remains held until explicitly resumed. */
   drain(timeoutMs?: number): Promise<ScopedDrainReport>;
-  /** Explicitly abandon maintenance or resume after drain; stale handles cannot resume a new fence. */
+  /** Resume or abandon maintenance; refused during capture or for stale handles. */
   resume(): boolean;
 };
+
+const handles = new WeakMap<ScopedMaintenance, { result: CompositionResult; fence: Fence }>();
+
+/** Internal capture admission. Neither a copied handle nor a caller-provided
+ * module list confers access. Resume is refused while this lease is held.
+ */
+export function admitScopedCapture(result: CompositionResult, handle: ScopedMaintenance) {
+  const state = ledgers.get(result);
+  const owned = handles.get(handle);
+  if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
+      !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
+      owned.fence.capturing || !owned.fence.matchesGraph() ||
+      [...state.operations].some(op => affected(op, owned.fence))) return undefined;
+  const fence = owned.fence;
+  const modules: ReadonlySet<string> = new Set(fence.modules);
+  const expected = result.modules.filter(row => modules.has(row.moduleId) && row.save)
+    .map(row => ({ moduleId: row.moduleId, version: row.save!.version }));
+  let settle!: () => void;
+  const operation: Operation = { settled: new Promise<void>(resolve => { settle = resolve; }) };
+  fence.capturing = true;
+  state.operations.add(operation);
+  return {
+    modules,
+    expected,
+    valid: () => state.fence === fence && fence.capturing && state.operations.has(operation) &&
+      live(result) && fence.matchesGraph(),
+    release: () => {
+      if (!state.operations.delete(operation)) return;
+      fence.capturing = false;
+      settle();
+    },
+  };
+}
 
 /**
  * Close affected public dispatch routes synchronously and drain operations
@@ -121,19 +176,20 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
     if (!modules.has(module.moduleId)) continue;
     for (const connection of module.connectsTo) slots.add(connection.slot);
   }
-  const fence: Fence = { slots };
+  const fence: Fence = { slots, modules, capturing: false, matchesGraph: graphWitness(result) };
   state.fence = fence;
   const owns = () => state.fence === fence;
+  const valid = () => owns() && live(result) && fence.matchesGraph();
   const pending = () => [...state.operations].filter(op => affected(op, fence));
 
-  return Object.freeze({
+  const handle: ScopedMaintenance = Object.freeze({
     modules: Object.freeze([...modules].sort()),
     slots: Object.freeze([...slots].sort()),
     async drain(timeoutMs = 1000): Promise<ScopedDrainReport> {
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 30000) {
         throw Error("Scoped drain timeout must be an integer from 0 to 30000 ms.");
       }
-      if (!owns() || !live(result)) return { status: "inactive", pending: pending().length };
+      if (!valid()) return { status: "inactive", pending: pending().length };
       const admitted = pending();
       if (admitted.length === 0) return { status: "drained", pending: 0 };
       if (timeoutMs > 0) {
@@ -146,13 +202,15 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
         } finally { if (timer !== undefined) clearTimeout(timer); }
       }
       const remaining = pending().length;
-      if (!owns() || !live(result)) return { status: "inactive", pending: remaining };
+      if (!valid()) return { status: "inactive", pending: remaining };
       return { status: remaining === 0 ? "drained" : "pending", pending: remaining };
     },
     resume(): boolean {
-      if (!owns()) return false;
+      if (!owns() || fence.capturing) return false;
       delete state.fence;
       return true;
     },
   });
+  handles.set(handle, { result, fence });
+  return handle;
 }

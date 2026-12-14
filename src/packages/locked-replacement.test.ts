@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { callService, captureSave, restoreSave } from "../foundations/index.ts";
+import { beginScopedMaintenance, callService, captureSave, captureScopedCheckpoint, restoreSave } from "../foundations/index.ts";
 import { scriptedGuest, storeGuest, withCustomPadding } from "../foundations/wasm-build.ts";
 import { registerStagedPackage } from "./local-store.ts";
 import { createProjectLock } from "./project-lock.ts";
@@ -279,6 +279,42 @@ test("explicit version migration preserves all values and refuses invalid plans 
           await read(current, otherSlot, 19);
         } finally { await candidate.discard(); }
       }
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("exact locked Wasm activation captures only affected state under a held maintenance fence", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-scoped-checkpoint-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      const restored = await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      });
+      assert.equal(restored.ok, true);
+      const before = await captureSave(current.composition);
+      assert.equal(before.ok, true);
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+        const scoped = await captureScopedCheckpoint(current.composition, fence);
+        assert.equal(scoped.status, "captured", JSON.stringify(scoped));
+        if (scoped.status !== "captured") assert.fail("scope not captured");
+        assert.deepEqual(scoped.checkpoint.slices, [{ moduleId: target, version: "1.0.0", payload: { count: 7 } }]);
+        assert.deepEqual(scoped.checkpoint.modules, [target, "org.example.counter-owner"].sort());
+        assert.equal((await callService(current.composition, slot, null)).ok, false);
+        await read(current, otherSlot, 19);
+        assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+      } finally { fence.resume(); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      await read(current, slot, 7);
     } finally { await current.shutdown(); }
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }

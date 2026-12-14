@@ -36,8 +36,8 @@ export type {
   PublishReport,
   ServiceReport,
 } from "./dispatch.ts";
-export { captureSave, restoreSave } from "./save.ts";
-export type { CaptureReport, RestoreReport, SaveDocument, SaveNotice, SaveSlice } from "./save.ts";
+export { captureSave, captureScopedCheckpoint, restoreSave } from "./save.ts";
+export type { CaptureReport, RestoreReport, SaveDocument, SaveNotice, SaveSlice, ScopedCheckpoint, ScopedCheckpointReport } from "./save.ts";
 export { validateManifest } from "./manifest.ts";
 export type { ModuleManifest, SaveDecl } from "./manifest.ts";
 export { SLOT_KIND_SUMMARY, SLOT_KINDS, isCallablePayload, slotRequiresCallable } from "./slots.ts";
