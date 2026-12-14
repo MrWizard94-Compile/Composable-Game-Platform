@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { bounded, closeBrowserServer, listen } from "./lifecycle.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)));
 const tools = process.env.CGP_WIT_TOOLS ?? "/tmp/cgp-wit-tools/bin";
@@ -12,7 +13,9 @@ const playwrightVersion = JSON.parse(await readFile(join(root, "package.json"), 
 const JSPI_MISSING = "WebAssembly.promising is not a function";
 
 function run(command, args) {
-  const result = spawnSync(command, args, { cwd: root, encoding: "utf8" });
+  console.log("async probe:", command, ...args);
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL" });
+  if (result.error) throw result.error;
   return {
     status: result.status,
     stdout: result.stdout ?? "",
@@ -27,7 +30,7 @@ function contentType(path) {
   return "application/octet-stream";
 }
 
-function serve(rootDir) {
+async function serve(rootDir) {
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -46,12 +49,7 @@ function serve(rootDir) {
       response.end("not found");
     }
   });
-  return new Promise((resolvePromise) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolvePromise({ server, port: address.port });
-    });
-  });
+  return { server, port: await listen(server) };
 }
 
 function isJspiMissing(error) {
@@ -155,33 +153,42 @@ const transpiled = run(process.execPath, [
 const jcoOk = transpiled.status === 0;
 
 let nodeCall;
+let nodeInstance;
+console.log("async probe: Node JSPI");
 try {
   const dir = pathToFileURL(`${join(root, "dist/transpile/async")}/`);
   const imported = await import(new URL("async-ping.js", dir).href);
-  const instance = await imported.instantiate(async (path) => {
+  nodeInstance = await bounded("Node async instantiate", () => imported.instantiate(async (path) => {
     return WebAssembly.compile(await readFile(new URL(path, dir)));
-  }, {});
-  const value = await instance.ping.tick();
-  await instance._util.whenIdle();
-  instance._util.stop();
+  }, {}), 30000);
+  const value = await bounded("Node async tick", () => nodeInstance.ping.tick(), 30000);
+  await bounded("Node async idle", () => nodeInstance._util.whenIdle());
   nodeCall = { ok: true, value };
 } catch (error) {
   nodeCall = { ok: false, error: String(error && error.message ? error.message : error) };
+} finally {
+  if (nodeInstance) await bounded("Node async stop", () => nodeInstance._util.stop());
 }
 const nodeResult = classifyNode(process.version, nodeCall);
 
 let chromiumResult;
 let browser;
+let server;
+console.log("async probe: Chromium launch");
 try {
-  browser = await chromium.launch();
-  const { server, port } = await serve(root);
-  try {
-    const page = await browser.newPage();
+  browser = await chromium.launch({ timeout: 30000 });
+  const served = await serve(root);
+  server = served.server;
+  const { port } = served;
+  {
+    const page = await bounded("async browser new page", () => browser.newPage(), 30000);
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(String(error)));
-    await page.goto(`http://127.0.0.1:${port}/async/page.html`, { waitUntil: "load" });
+    console.log("async probe: Chromium navigation");
+    await page.goto(`http://127.0.0.1:${port}/async/page.html`, { waitUntil: "load", timeout: 30000 });
+    console.log("async probe: Chromium result");
     await page.waitForFunction(() => window.__CGP_ASYNC, null, { timeout: 60000 });
-    const pageReport = await page.evaluate(() => window.__CGP_ASYNC);
+    const pageReport = await bounded("async browser result", () => page.evaluate(() => window.__CGP_ASYNC));
     const value = pageReport.value;
     chromiumResult = {
       execution: "jco-transpile-core-wasm-plus-js",
@@ -194,8 +201,6 @@ try {
       error: pageReport.error,
       pageErrors,
     };
-  } finally {
-    await new Promise((resolvePromise) => server.close(resolvePromise));
   }
 } catch (error) {
   chromiumResult = {
@@ -209,7 +214,8 @@ try {
     pageErrors: [],
   };
 } finally {
-  if (browser) await browser.close();
+  console.log("async probe: Chromium and HTTP cleanup");
+  await closeBrowserServer(browser, server);
 }
 
 const report = {

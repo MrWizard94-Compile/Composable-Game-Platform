@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, firefox } from "playwright";
+import { bounded, closeBrowserServer, listen } from "../lifecycle.mjs";
 import { openJco } from "../host/jco-adapter.mjs";
 import { evaluate } from "../host/vectors.mjs";
 import {
@@ -132,7 +133,7 @@ function contentType(path) {
   return "application/octet-stream";
 }
 
-function serve(rootDir) {
+async function serve(rootDir) {
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -151,12 +152,7 @@ function serve(rootDir) {
       response.end("not found");
     }
   });
-  return new Promise((resolvePromise) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolvePromise({ server, port: address.port });
-    });
-  });
+  return { server, port: await listen(server) };
 }
 
 async function runBrowser(name, browserType) {
@@ -175,14 +171,17 @@ async function runBrowser(name, browserType) {
       cases: [],
     };
   }
-  const { server, port } = await serve(root);
+  let server;
   try {
-    const page = await browser.newPage();
+    const served = await serve(root);
+    server = served.server;
+    const { port } = served;
+    const page = await bounded(`${name} new page`, () => browser.newPage(), 30000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${port}/browser/page.html`, { waitUntil: "load" });
     await page.waitForFunction(() => window.__CGP_RESULT, null, { timeout: 120000 });
-    const result = await page.evaluate(() => window.__CGP_RESULT);
+    const result = await bounded(`${name} conformance result`, () => page.evaluate(() => window.__CGP_RESULT));
     return {
       runtime: name,
       execution: "jco-transpile-core-wasm-plus-js",
@@ -193,8 +192,7 @@ async function runBrowser(name, browserType) {
       pass: result.pass === true && errors.length === 0,
     };
   } finally {
-    await browser.close();
-    await new Promise((resolvePromise) => server.close(resolvePromise));
+    await closeBrowserServer(browser, server);
   }
 }
 

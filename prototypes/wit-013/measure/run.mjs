@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, firefox } from "playwright";
+import { bounded, closeBrowserServer, listen } from "../lifecycle.mjs";
 import { openJco } from "../host/jco-adapter.mjs";
 import { compose, sessionOf } from "../../../src/foundations/host.ts";
 import { createWasmBackend } from "../../../src/foundations/wasm-backend.ts";
@@ -23,7 +24,7 @@ function contentType(path) {
   return "application/octet-stream";
 }
 
-function serve(rootDir) {
+async function serve(rootDir) {
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -41,9 +42,8 @@ function serve(rootDir) {
       response.end();
     }
   });
-  return new Promise((resolvePromise) => {
-    server.listen(0, "127.0.0.1", () => resolvePromise(server));
-  });
+  await listen(server);
+  return server;
 }
 
 async function bytes(path) {
@@ -180,17 +180,17 @@ async function browserBench(name, browserType) {
   } catch (error) {
     return { runtime: name, supported: false, error: String(error.message ?? error) };
   }
-  const server = await serve(root);
-  const port = server.address().port;
+  let server;
   try {
-    const page = await browser.newPage();
+    server = await serve(root);
+    const port = server.address().port;
+    const page = await bounded(`${name} measurement new page`, () => browser.newPage(), 30000);
     await page.goto(`http://127.0.0.1:${port}/measure/page.html`, { waitUntil: "load" });
     await page.waitForFunction(() => window.__CGP_MEASURE, null, { timeout: 120000 });
-    const result = await page.evaluate(() => window.__CGP_MEASURE);
+    const result = await bounded(`${name} measurement result`, () => page.evaluate(() => window.__CGP_MEASURE));
     return { runtime: name, supported: true, ...result };
   } finally {
-    await browser.close();
-    await new Promise((resolvePromise) => server.close(resolvePromise));
+    await closeBrowserServer(browser, server);
   }
 }
 

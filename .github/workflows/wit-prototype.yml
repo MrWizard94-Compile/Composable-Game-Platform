@@ -7,6 +7,7 @@ on:
 jobs:
   prototype:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -26,13 +27,31 @@ jobs:
       - name: Install Chromium and Firefox
         working-directory: prototypes/wit-013
         run: npx playwright install --with-deps chromium firefox
-      - name: Build, conformance, and async probe
+      - name: Browser lifecycle regression
         working-directory: prototypes/wit-013
+        timeout-minutes: 2
+        run: node --test lifecycle.test.mjs
+      - name: Build
+        working-directory: prototypes/wit-013
+        timeout-minutes: 12
+        env:
+          CGP_WIT_TOOLS: ${{ runner.temp }}/cgp-wit/bin
+        run: node build.mjs
+      - name: Conformance
+        working-directory: prototypes/wit-013
+        timeout-minutes: 8
         env:
           CGP_WIT_TOOLS: ${{ runner.temp }}/cgp-wit/bin
           CGP_REQUIRE_FIREFOX: "1"
-        run: npm test
+        run: node conformance/node-runner.mjs
+      - name: Async probe
+        working-directory: prototypes/wit-013
+        timeout-minutes: 8
+        env:
+          CGP_WIT_TOOLS: ${{ runner.temp }}/cgp-wit/bin
+        run: node async-probe.mjs
       - name: Measure
+        timeout-minutes: 8
         working-directory: prototypes/wit-013
         env:
           CGP_WIT_TOOLS: ${{ runner.temp }}/cgp-wit/bin

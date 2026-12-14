@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs && node conformance/node-runner.mjs && node async-probe.mjs",
+    "test": "node --test lifecycle.test.mjs && node build.mjs && node conformance/node-runner.mjs && node async-probe.mjs",
     "measure": "node --experimental-strip-types measure/run.mjs"
   },
   "dependencies": {
