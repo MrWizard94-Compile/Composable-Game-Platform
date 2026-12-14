@@ -22,9 +22,9 @@ function owner(moduleId: string, name: string) {
     exposesSlots: [{ slotId: name, contract: name, contractVersion: "1.0.0", kind: "service", required: true }],
   });
 }
-function provider(moduleId: string, version: string, name: string) {
+function provider(moduleId: string, version: string, name: string, saveVersion = "1.0.0") {
   return manifest(moduleId, version, {
-    save: { version: "1.0.0" }, connectsTo: [{ slot: name, contract: name + "/1" }],
+    save: { version: saveVersion }, connectsTo: [{ slot: name, contract: name + "/1" }],
   });
 }
 function registration(name: string): string {
@@ -51,8 +51,8 @@ async function setup(root: string) {
   }));
   // Same state behavior but wrong service output: R2 alone cannot reject this.
   await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
-  await stage({ ...provider(target, "2.0.0", slot), save: { version: "2.0.0" } }, storeGuest(registration(slot)));
-  await stage({ ...provider(target, "2.1.0", slot), save: { version: "2.0.0" } }, scriptedGuest({
+  await stage(provider(target, "2.0.0", slot, "2.0.0"), storeGuest(registration(slot)));
+  await stage(provider(target, "2.1.0", slot, "2.0.0"), scriptedGuest({
     register: registration(slot), exportState: '{"total":0}', call: '{"total":0}',
   }));
   await stage(provider(other, "1.0.0", otherSlot), storeGuest(registration(otherSlot)));
