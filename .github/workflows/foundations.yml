@@ -58,7 +58,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # Keep the full Apple Silicon browser suite on a separate OS image.
+        os: [windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -89,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -106,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
