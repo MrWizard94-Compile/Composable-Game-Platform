@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compose, type ModulePackage } from "./host.ts";
+import { compose, sessionOf, type ModulePackage } from "./host.ts";
 import { IN_PROCESS_POLICY } from "./backend.ts";
 import { callService, publish, runPipeline } from "./dispatch.ts";
 import { captureSave, restoreSave } from "./save.ts";
@@ -175,5 +175,71 @@ test("multi-operation admissions exclude maintenance until every step settles", 
       assert.ok(later);
       later();
     } finally { first(); second(); }
+  } finally { await f.result.shutdown(); }
+});
+
+test("retained direct session cannot bypass maintenance and promise-valued payloads keep admission until settled", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = sessionOf(f.result);
+    assert.equal(sessionOf(f.result), session);
+    const payload = f.result.contributions.find(row => row.slotId === ask)?.payload;
+    const receipt = await session.callPayload(payload, ["hold"]);
+    assert.equal(receipt.ok, true);
+    if (!receipt.ok) assert.fail("payload refused before maintenance");
+    await f.entered.promise;
+    assert.throws(() => beginScopedMaintenance(f.result, [target]), /outstanding direct calls/);
+    f.proceed.release();
+    assert.equal(await receipt.value, "hold");
+    const fence = beginScopedMaintenance(f.result, [target]);
+    try {
+      const refused = await session.callPayload(payload, ["direct"]);
+      assert.equal(refused.ok, false);
+      if (!refused.ok && refused.code === "threw") assert.match(String(refused.error), /scoped maintenance/);
+      else assert.fail("direct execution was not refused");
+      let invoked = 0;
+      const hook = await session.invoke({ moduleId: target, hook: "exportState",
+        implementation: { exportState() { invoked++; return {}; } }, args: [] });
+      assert.equal(hook.ok, false);
+      assert.equal(invoked, 0);
+      await assert.rejects(session.release(), /scoped maintenance/);
+      assert.equal(f.counts().calls, 1);
+      assert.equal((await callService(f.result, other, null)).output, 1);
+      assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+    } finally { fence.resume(); }
+    const again = await session.callPayload(payload, ["again"]);
+    assert.equal(again.ok, true);
+    if (again.ok) assert.equal(await again.value, "again");
+  } finally { f.proceed.release(); await f.result.shutdown(); }
+});
+
+test("direct hook admission survives rejection and shutdown invalidates held maintenance", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  const gate = latch();
+  const entered = latch();
+  try {
+    const session = sessionOf(f.result);
+    const pending = session.invoke({ moduleId: target, hook: "exportState",
+      implementation: { async exportState() { entered.release(); await gate.promise; throw Error("controlled hook rejection"); } },
+      args: [] });
+    await entered.promise;
+    assert.throws(() => beginScopedMaintenance(f.result, [target]), /outstanding direct calls/);
+    gate.release();
+    const failed = await pending;
+    assert.equal(failed.ok, false);
+    if (!failed.ok) assert.match(String(failed.error), /controlled hook rejection/);
+    const fence = beginScopedMaintenance(f.result, [target]);
+    await f.result.shutdown();
+    assert.equal((await fence.drain(0)).status, "inactive");
+    assert.equal(fence.resume(), false);
+    assert.match((await callService(f.result, ask, null)).reason ?? "", /shut down/);
+  } finally { gate.release(); await f.result.shutdown(); }
+});
+
+test("a direct release cannot produce a falsely drained maintenance session", async () => {
+  const f = await fixture();
+  try {
+    await sessionOf(f.result).release();
+    assert.throws(() => beginScopedMaintenance(f.result, [target]), /unreleased session/);
   } finally { await f.result.shutdown(); }
 });

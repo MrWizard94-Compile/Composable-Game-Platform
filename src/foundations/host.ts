@@ -6,6 +6,7 @@ import { contractRefMatches, parseContractRef, satisfies } from "./semver.ts";
 import { isExclusiveSlot, slotRequiresCallable } from "./slots.ts";
 import type { SlotKind } from "./slots.ts";
 import type { ExecutionBackend, ExecutionPolicy, ExecutionSession, HostGrant } from "./backend.ts";
+import { admitDirectSessionCall, invalidateScopedMaintenance, noteScopedSessionRetirement } from "./scoped-maintenance.ts";
 import { inLane, runInLane } from "./save-zone.ts";
 export type { ExecutionSession };
 import {
@@ -1116,6 +1117,7 @@ export async function compose(packages: readonly ModulePackage[], options: Compo
   const shutdown = (): Promise<ShutdownReport> => {
     if (finishing) return finishing.then(() => ({ already: true, order: [], diagnostics: [] }));
     built.quiesced = true;
+    invalidateScopedMaintenance(built);
     const shutdownDiagnostics: Diagnostic[] = [];
     const shutdownOrder = [...initialized].reverse();
     finishing = (async () => {
@@ -1388,8 +1390,70 @@ const implOf = new WeakMap<CompositionResult, ReadonlyMap<string, ModuleImplemen
 const backendOfMap = new WeakMap<CompositionResult, ExecutionBackend>();
 const sessionOfMap = new WeakMap<CompositionResult, ExecutionSession>();
 
+// Only dispatch/save bodies that already own a scoped admission use these
+// internal entry points. The public entry exposes the guarded session instead.
+export function callAdmittedPayload(
+  result: CompositionResult, payload: unknown, args: readonly unknown[],
+): ReturnType<ExecutionSession["callPayload"]> {
+  return (sessionOfMap.get(result) ?? deniedSession).callPayload(payload, args);
+}
+
+export function invokeAdmittedHook(
+  result: CompositionResult, call: Parameters<ExecutionSession["invoke"]>[0],
+): ReturnType<ExecutionSession["invoke"]> {
+  return (sessionOfMap.get(result) ?? deniedSession).invoke(call);
+}
+
+const guardedSessions = new WeakMap<CompositionResult, ExecutionSession>();
+const DIRECT_FENCED = "Direct execution session call refused during scoped maintenance.";
+
+/** Stable public facade. Retained session references still consult admission. */
 export function sessionOf(result: CompositionResult): ExecutionSession {
-  return sessionOfMap.get(result) ?? deniedSession;
+  const raw = sessionOfMap.get(result);
+  if (!raw) return deniedSession;
+  const existing = guardedSessions.get(result);
+  if (existing) return existing;
+  const facade: ExecutionSession = {
+    id: raw.id,
+    async invoke(call) {
+      const release = admitDirectSessionCall(result);
+      if (!release) return { ok: false, error: new Error(DIRECT_FENCED) };
+      try { return await raw.invoke(call); }
+      finally { release(); }
+    },
+    async callPayload(payload, args) {
+      const release = admitDirectSessionCall(result);
+      if (!release) return { ok: false, code: "threw", error: new Error(DIRECT_FENCED) };
+      let deferred = false;
+      try {
+        const outcome = await raw.callPayload(payload, args);
+        if (!outcome.ok) return outcome;
+        const value = outcome.value;
+        // A trusted payload may return a pending promise inside an already
+        // resolved backend receipt. Count it until actual settlement.
+        if (value !== null && (typeof value === "object" || typeof value === "function") &&
+            typeof (value as { then?: unknown }).then === "function") {
+          const settled = Promise.resolve(value);
+          deferred = true;
+          void settled.then(release, release);
+          return { ok: true, value: settled };
+        }
+        return outcome;
+      } finally {
+        if (!deferred) release();
+      }
+    },
+    async release() {
+      const release = admitDirectSessionCall(result);
+      if (!release) throw new Error(DIRECT_FENCED);
+      noteScopedSessionRetirement(result);
+      try { await raw.release(); }
+      finally { release(); }
+    },
+  };
+  Object.freeze(facade);
+  guardedSessions.set(result, facade);
+  return facade;
 }
 
 const exclusiveLanes = new WeakMap<CompositionResult, Promise<unknown>>();

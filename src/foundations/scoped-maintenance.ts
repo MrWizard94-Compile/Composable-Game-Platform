@@ -4,12 +4,12 @@ import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
 type Fence = { slots: Set<string> };
-type Ledger = { operations: Set<Operation>; admittedSteps: number; fence?: Fence };
+type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
   let value = ledgers.get(result);
   if (!value) {
-    value = { operations: new Set(), admittedSteps: 0 };
+    value = { operations: new Set(), admittedSteps: 0, directCalls: 0, sessionRetired: false };
     ledgers.set(result, value);
   }
   return value;
@@ -24,7 +24,7 @@ function live(result: CompositionResult): boolean {
 
 /** Internal admission at public dispatch/save entry, before queueing or hooks.
  * A lease tracks the whole operation, not just its first callback.
- * No authority claim for raw sessions, payload handles or direct backend use.
+ * No authority claim for independently acquired backend sessions or raw payloads.
  */
 export function admitScopedOperation(result: CompositionResult, slotId?: string): (() => void) | undefined {
   const state = ledger(result);
@@ -55,6 +55,30 @@ export function admitScopedStep(result: CompositionResult): (() => void) | undef
   };
 }
 
+/** Direct session calls have no qualified route identity. They cannot overlap a fence. */
+export function admitDirectSessionCall(result: CompositionResult): (() => void) | undefined {
+  const state = ledger(result);
+  if (state.fence) return undefined;
+  state.directCalls += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    state.directCalls -= 1;
+  };
+}
+
+/** A directly released session cannot establish a new maintenance boundary. */
+export function noteScopedSessionRetirement(result: CompositionResult): void {
+  ledger(result).sessionRetired = true;
+}
+
+/** Full composition shutdown invalidates maintenance; it is not a successful drain. */
+export function invalidateScopedMaintenance(result: CompositionResult): void {
+  const state = ledgers.get(result);
+  if (state) delete state.fence;
+}
+
 export type ScopedDrainReport = { status: "drained" | "pending" | "inactive"; pending: number };
 export type ScopedMaintenance = {
   readonly modules: readonly string[];
@@ -80,6 +104,9 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
   const state = ledger(result);
   if (state.fence) throw Error("Scoped maintenance is already held.");
   if (state.admittedSteps !== 0) throw Error("Scoped maintenance requires admitted multi-operation steps to settle.");
+  if (state.directCalls !== 0 || state.sessionRetired) {
+    throw Error("Scoped maintenance requires an unreleased session with no outstanding direct calls.");
+  }
   const impact = analyzeModuleImpact(result, changed);
   const modules = new Set(impact.reviewRequired);
   const slots = new Set<string>();

@@ -1,5 +1,5 @@
 import type { CompositionResult, ContributionRecord } from "./host.ts";
-import { contributionsFor, laneKindOf, noteDirectMutation, runExclusive, sessionOf } from "./host.ts";
+import { callAdmittedPayload, contributionsFor, laneKindOf, noteDirectMutation, runExclusive } from "./host.ts";
 import { runInSaveZone, inDirectMutation, inLane, runInDirectMutation } from "./save-zone.ts";
 import { admitScopedOperation, MAINTENANCE_REASON } from "./scoped-maintenance.ts";
 
@@ -76,7 +76,7 @@ export type ServiceReport = {
 const NOT_CALLABLE = Symbol("not-callable");
 
 async function callHandler(result: CompositionResult, payload: unknown, arg: unknown): Promise<unknown | typeof NOT_CALLABLE> {
-  const outcome = await runInSaveZone(result, () => sessionOf(result).callPayload(payload, [arg]));
+  const outcome = await runInSaveZone(result, () => callAdmittedPayload(result, payload, [arg]));
   if (!outcome.ok && outcome.code === "not-callable") return NOT_CALLABLE;
   if (!outcome.ok) throw outcome.error;
   // A handler may be async. The promise is the call, not a value for the next stage.

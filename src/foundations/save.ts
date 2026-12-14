@@ -1,6 +1,6 @@
 import type { HookCall } from "./backend.ts";
 import type { CompositionResult, LifecycleContext } from "./host.ts";
-import { FOUNDATIONS_API, backendOf, moduleImplementation, moduleMemory, runExclusive, sessionOf } from "./host.ts";
+import { FOUNDATIONS_API, backendOf, invokeAdmittedHook, moduleImplementation, moduleMemory, runExclusive } from "./host.ts";
 import { inSaveZone, runInSaveZone } from "./save-zone.ts";
 import { parseSemVer } from "./semver.ts";
 import { admitScopedOperation } from "./scoped-maintenance.ts";
@@ -156,7 +156,7 @@ async function captureBody(result: CompositionResult): Promise<CaptureReport> {
     }
     let payload: unknown;
     const exported = await runInSaveZone(result, () =>
-      sessionOf(result).invoke({
+      invokeAdmittedHook(result, {
         moduleId,
         hook: "exportState",
         implementation: implementation as HookCall["implementation"],
@@ -336,7 +336,7 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
   let halted = false;
   for (const item of planned) {
     const exported = await runInSaveZone(result, () =>
-      sessionOf(result).invoke({
+      invokeAdmittedHook(result, {
         moduleId: item.moduleId,
         hook: "exportState",
         implementation: item.implementation,
@@ -364,7 +364,7 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
   if (!halted) {
     for (const item of planned) {
       const imported = await runInSaveZone(result, () =>
-        sessionOf(result).invoke({
+        invokeAdmittedHook(result, {
           moduleId: item.moduleId,
           hook: "importState",
           implementation: item.implementation,
@@ -379,7 +379,7 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
           const previous = prior.get(moduleId);
           const owner = planned.find((entry) => entry.moduleId === moduleId);
           const back = await runInSaveZone(result, () =>
-            sessionOf(result).invoke({
+            invokeAdmittedHook(result, {
               moduleId,
               hook: "importState",
               implementation: owner?.implementation,
