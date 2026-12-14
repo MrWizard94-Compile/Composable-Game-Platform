@@ -4,6 +4,8 @@
 
 **Replacement milestone (candidate):** [ADR 0022](adr/0022-qualified-replacement-rehearsal.md) adds strict release-contract review and a side-by-side checkpoint rehearsal for trusted compositions. It does not switch the active runtime; integration checks are pending.
 
+**R2 candidate:** [ADR 0023](adr/0023-exact-lock-isolated-replacement.md) extends replacement rehearsal to exact local Wasm locks under a fixed closed policy; candidate retirement and lease checks precede reporting. CI pending.
+
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 
 ## Implemented

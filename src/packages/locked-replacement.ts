@@ -1,0 +1,191 @@
+import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
+import { rehearseIsolatedReplacement, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import type { CaptureReport } from "../foundations/save.ts";
+import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
+import { validateProfile } from "../foundations/profile.ts";
+import { projectLockModules, validateProjectLock } from "./project-lock.ts";
+import { activateWasmProject, type ProjectActivation, type ProjectActivationModuleIdentity } from "./project-activation.ts";
+
+/** Narrow R2 pilot envelope, applied identically to each separate activation. */
+const PAGE = 65536;
+const MAX_MODULES = 8;
+const SNAPSHOT_BYTES = 8 * 1024 * 1024;
+function policy(): ExecutionPolicy {
+  return {
+    allowGrants: [], allowCapabilities: [], maxHookMs: 1000,
+    maxMemoryBytes: PAGE, maxBinaryBytes: PAGE,
+    maxGuests: MAX_MODULES, maxTotalMemoryBytes: MAX_MODULES * PAGE,
+    maxTotalBinaryBytes: MAX_MODULES * PAGE, isolateHeapMb: 16,
+  };
+}
+type Baseline = { store: string; pending: boolean; backend: WasmBackend };
+const baselines = new WeakMap<ProjectActivation, Baseline>();
+
+export type LockedReplacementReport = {
+  result: ReplacementRehearsal;
+  currentModules: readonly ProjectActivationModuleIdentity[];
+  candidateModules: readonly ProjectActivationModuleIdentity[];
+  candidateBefore: ResourceUsage;
+  candidateAfter: ResourceUsage;
+  candidateLeaseReleased: true;
+};
+export type LockedReplacementCandidate = {
+  readonly modules: readonly ProjectActivationModuleIdentity[];
+  /** Rehearse once, then retire the candidate even on refusal. */
+  rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport>;
+  /** Discard without transferring state; repeatable after successful cleanup. */
+  discard(): Promise<void>;
+};
+
+function live(activation: ProjectActivation): boolean {
+  return activation.ok && activation.composition.ok &&
+    activation.composition.runtimeActive && !activation.composition.quiesced;
+}
+function backend(activation: ProjectActivation): WasmBackend {
+  // Only called for activations created by this adapter using activateWasmProject.
+  const selected = backendOf(activation.composition) as WasmBackend;
+  if (selected.id !== "wasm-isolate" || !selected.enforcesLimits ||
+      selected.grants.length !== 0 || typeof selected.resourceUsage !== "function") {
+    throw Error("Locked replacement requires the owned Wasm backend.");
+  }
+  return selected;
+}
+function sameIdentity(a: ProjectActivationModuleIdentity, b: ProjectActivationModuleIdentity): boolean {
+  return a.moduleId === b.moduleId && a.version === b.version &&
+    a.runtime === b.runtime && a.packageTreeProfile === b.packageTreeProfile &&
+    a.packageTreeDigest === b.packageTreeDigest && a.artifactDigest === b.artifactDigest &&
+    a.files.length === b.files.length && a.files.every((path, i) => path === b.files[i]);
+}
+function exactSelection(store: string, profileInput: unknown, lockInput: unknown) {
+  const profile = validateProfile(profileInput);
+  const lock = validateProjectLock(lockInput);
+  if (!profile.ok || !lock.ok) throw Error("Locked replacement requires a valid profile and lock.");
+  const modules = projectLockModules(store, profile.profile, lock.lock);
+  if (modules.length === 0 || modules.length > MAX_MODULES || modules.some(m => m.runtime !== "wasm-core")) {
+    throw Error("Locked replacement requires one to eight exact Wasm modules.");
+  }
+  return { profile: profile.profile, lock: lock.lock, modules };
+}
+async function activate(store: string, selection: ReturnType<typeof exactSelection>) {
+  const value = await activateWasmProject(store, selection.profile, selection.lock, {
+    maxSnapshotBytes: SNAPSHOT_BYTES, policy: policy(),
+  });
+  if (!live(value) || value.modules.length !== selection.modules.length ||
+      value.modules.some((row, i) => !sameIdentity(row, selection.modules[i]!))) {
+    await value.shutdown();
+    throw Error("Locked replacement activation refused or differed from the selected lock.");
+  }
+  return value;
+}
+
+/**
+ * Explicitly open an independently owned baseline on the fixed R2 route.
+ * No source fetching, automatic activation, JS opt-in or deployment.
+ * Caller owns the baseline until normal ProjectActivation shutdown.
+ */
+export async function openLockedWasmBaseline(
+  storeDirectory: string, profile: unknown, lock: unknown,
+): Promise<ProjectActivation> {
+  const store = resolve(storeDirectory);
+  const selection = exactSelection(store, profile, lock);
+  const current = await activate(store, selection);
+  try {
+    baselines.set(current, { store, pending: false, backend: backend(current) });
+    return current;
+  } catch (error) {
+    await current.shutdown();
+    throw error;
+  }
+}
+
+/**
+ * Prepare exactly one candidate against the live, adapter-owned baseline.
+ * Compare exact ordered package identities before acquiring the candidate lease.
+ * The host must keep the baseline owner and its backend private and unchanged.
+ * This is trusted host tooling, not an untrusted lock or authorization service.
+ */
+export async function prepareLockedWasmReplacement(
+  current: ProjectActivation, profileInput: unknown, lockInput: unknown, moduleId: string,
+): Promise<LockedReplacementCandidate> {
+  const owner = baselines.get(current);
+  if (!owner || !live(current) || owner.pending || backendOf(current.composition) !== owner.backend) {
+    throw Error("Locked replacement requires an available adapter-owned baseline.");
+  }
+  const selection = exactSelection(owner.store, profileInput, lockInput);
+  if (selection.profile.profileId !== current.profileId ||
+      selection.modules.length !== current.modules.length) throw Error("Replacement project identity differs.");
+  let changed = false;
+  for (let i = 0; i < current.modules.length; i += 1) {
+    const a = current.modules[i]!;
+    const b = selection.modules[i]!;
+    if (a.moduleId !== b.moduleId) throw Error("Replacement module set or order differs.");
+    if (a.moduleId === moduleId) {
+      if (a.version === b.version || a.packageTreeDigest === b.packageTreeDigest) {
+        throw Error("Replacement requires a different exact target release.");
+      }
+      changed = true;
+    } else if (!sameIdentity(a, b)) throw Error("Replacement changes an unrelated locked release.");
+  }
+  if (!changed) throw Error("Replacement target is absent.");
+  owner.pending = true;
+  let candidate: ProjectActivation;
+  try {
+    candidate = await activate(owner.store, selection);
+  } catch (error) {
+    owner.pending = false;
+    throw error;
+  }
+  const selectedBackend = backend(candidate);
+  const lease = join(owner.store, ".cgp-store.composition-leases", candidate.leaseId + ".json");
+  let used = false;
+  let rehearsal: Promise<LockedReplacementReport> | undefined;
+  let closing: Promise<void> | undefined;
+  let closed = false;
+
+  function close(): Promise<void> {
+    if (closed) return Promise.resolve();
+    if (closing) return closing;
+    closing = (async () => {
+      const stopped = await candidate.shutdown();
+      const usage = selectedBackend.resourceUsage();
+      if (stopped.diagnostics.some(row => row.severity === "error") ||
+          selectedBackend.openSessions() !== 0 || usage.guests !== 0 ||
+          usage.memoryBytes !== 0 || usage.binaryBytes !== 0 || existsSync(lease)) {
+        throw Error("Replacement candidate cleanup was not verified.");
+      }
+      closed = true;
+      owner.pending = false;
+    })().finally(() => { closing = undefined; });
+    return closing;
+  }
+  return Object.freeze({
+    modules: candidate.modules,
+    rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport> {
+      if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
+      used = true;
+      rehearsal = (async () => {
+        const candidateBefore = selectedBackend.resourceUsage();
+        let result: ReplacementRehearsal;
+        try {
+          result = await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
+        } finally {
+          await close();
+        }
+        return {
+          result, currentModules: current.modules, candidateModules: candidate.modules,
+          candidateBefore, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true,
+        };
+      })();
+      return rehearsal;
+    },
+    async discard(): Promise<void> {
+      if (rehearsal) {
+        try { await rehearsal; } catch { /* cleanup is retried below, not treated as a match */ }
+      }
+      await close();
+    },
+  });
+}

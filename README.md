@@ -8,7 +8,7 @@ This repository is separate from STRATA. Existing CGP interfaces, package identi
 
 ## Module replacement research
 
-The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. This is a candidate implementation, not live replacement or a security boundary.
+The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. R1 passed 365 canonical tests. [R2 exact-lock isolated rehearsal](docs/adr/0023-exact-lock-isolated-replacement.md) is a staging candidate using verified Wasm package activations and bounded resources. Neither is live replacement or production cutover.
 
 ## CGP browser console
 

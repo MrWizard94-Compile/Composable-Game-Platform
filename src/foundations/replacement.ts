@@ -60,13 +60,30 @@ function graph(result: CompositionResult): string {
 export function reviewReplacement(
   current: CompositionResult, candidate: CompositionResult, moduleId: string,
 ): ReplacementReview {
+  return reviewOnRoute(current, candidate, moduleId, "trusted");
+}
+
+type RehearsalRoute = "trusted" | "locked-wasm";
+
+function reviewOnRoute(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string, route: RehearsalRoute,
+): ReplacementReview {
   const reasons: string[] = [];
   if (!active(current) || !active(candidate)) return { ok: false, reasons: ["replacement.inactive"] };
   if (current === candidate || sessionOf(current) === sessionOf(candidate)) {
     return { ok: false, reasons: ["replacement.same-session"] };
   }
-  if (backendOf(current) !== inProcessBackend || backendOf(candidate) !== inProcessBackend ||
-      current.foundationsApi !== candidate.foundationsApi ||
+  const a = backendOf(current);
+  const b = backendOf(candidate);
+  const admitted = route === "trusted"
+    ? a === inProcessBackend && b === inProcessBackend
+    : a !== b && a.id === "wasm-isolate" && b.id === "wasm-isolate" &&
+      current.backendId === a.id && candidate.backendId === b.id &&
+      current.limitsEnforced && candidate.limitsEnforced &&
+      a.enforcesLimits && b.enforcesLimits &&
+      current.grants.length === 0 && candidate.grants.length === 0 &&
+      a.grants.length === 0 && b.grants.length === 0;
+  if (!admitted || current.foundationsApi !== candidate.foundationsApi ||
       canonical(current.grants) !== canonical(candidate.grants)) {
     return { ok: false, reasons: ["replacement.backend"] };
   }
@@ -118,11 +135,29 @@ function state(document: SaveDocument): string {
 export async function rehearseReplacement(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, checkpoint: CaptureReport,
 ): Promise<ReplacementRehearsal> {
+  return rehearseOnRoute(current, candidate, moduleId, checkpoint, "trusted");
+}
+
+/** Internal host helper for the package-owned, exact-lock Wasm route.
+ * Backend metadata alone does not attest provenance or effective policy.
+ * The package adapter must establish both before invoking this helper.
+ * Not part of the Foundations public entry.
+ */
+export function rehearseIsolatedReplacement(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string, checkpoint: CaptureReport,
+): Promise<ReplacementRehearsal> {
+  return rehearseOnRoute(current, candidate, moduleId, checkpoint, "locked-wasm");
+}
+
+async function rehearseOnRoute(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string, checkpoint: CaptureReport,
+  route: RehearsalRoute,
+): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
     return refuse("replacement.reentrant");
   }
-  const review = reviewReplacement(current, candidate, moduleId);
+  const review = reviewOnRoute(current, candidate, moduleId, route);
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   if (!checkpoint.ok || checkpoint.notices.length !== 0) return refuse("replacement.checkpoint");
   // Copy before queuing so later caller mutations do not alter this rehearsal.
@@ -136,7 +171,7 @@ export async function rehearseReplacement(
   } catch { return refuse("replacement.checkpoint"); }
   const expectedState = state(document);
   return runExclusive(candidate, async (): Promise<ReplacementRehearsal> => {
-    const checked = reviewReplacement(current, candidate, moduleId);
+    const checked = reviewOnRoute(current, candidate, moduleId, route);
     if (!checked.ok) return { status: "refused", reasons: checked.reasons };
     if (canonical(checked) !== canonical(review) || !complete(current, document) ||
         document.fingerprint !== current.fingerprint || document.profileName !== current.profileName) {
