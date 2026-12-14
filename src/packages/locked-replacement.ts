@@ -7,6 +7,7 @@ import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts"
 import { validateProfile } from "../foundations/profile.ts";
 import { projectLockModules, validateProjectLock } from "./project-lock.ts";
 import { activateWasmProject, type ProjectActivation, type ProjectActivationModuleIdentity } from "./project-activation.ts";
+import { freezeTrial, runReplacementTrial, type FrozenTrial, type ReplacementTrialReport } from "./replacement-trial.ts";
 
 /** Narrow R2 pilot envelope, applied identically to each separate activation. */
 const PAGE = 65536;
@@ -20,7 +21,7 @@ function policy(): ExecutionPolicy {
     maxTotalBinaryBytes: MAX_MODULES * PAGE, isolateHeapMb: 16,
   };
 }
-type Baseline = { store: string; pending: boolean; backend: WasmBackend };
+type Baseline = { store: string; pending: boolean; backend: WasmBackend; selection: ReturnType<typeof exactSelection> };
 const baselines = new WeakMap<ProjectActivation, Baseline>();
 
 export type LockedReplacementReport = {
@@ -30,11 +31,16 @@ export type LockedReplacementReport = {
   candidateBefore: ResourceUsage;
   candidateAfter: ResourceUsage;
   candidateLeaseReleased: true;
+  /** Present only after an explicit matched-workload comparison. Null means R2 refused before the trial. */
+  trial?: ReplacementTrialReport | null;
+  replicaAfter?: ResourceUsage;
 };
 export type LockedReplacementCandidate = {
   readonly modules: readonly ProjectActivationModuleIdentity[];
   /** Rehearse once, then retire the candidate even on refusal. */
   rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport>;
+  /** Run a bounded independent oracle on disposable old/new copies, never on the live baseline. */
+  compare(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -92,7 +98,7 @@ export async function openLockedWasmBaseline(
   const selection = exactSelection(store, profile, lock);
   const current = await activate(store, selection);
   try {
-    baselines.set(current, { store, pending: false, backend: backend(current) });
+    baselines.set(current, { store, pending: false, backend: backend(current), selection });
     return current;
   } catch (error) {
     await current.shutdown();
@@ -140,51 +146,70 @@ export async function prepareLockedWasmReplacement(
     throw error;
   }
   const selectedBackend = backend(candidate);
-  const lease = join(owner.store, ".cgp-store.composition-leases", candidate.leaseId + ".json");
   let used = false;
   let rehearsal: Promise<LockedReplacementReport> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
-  let shutdownReportedError = false;
+  let replica: ProjectActivation | undefined;
+  let replicaBackend: WasmBackend | undefined;
+
+  // Retain every observed shutdown diagnostic across retries; a repeated
+  // shutdown's empty diagnostic list cannot erase the earlier failure.
+  const retire = retirement(owner.store, candidate, selectedBackend);
+  let retireReplica: (() => Promise<void>) | undefined;
 
   function close(): Promise<void> {
     if (closed) return Promise.resolve();
     if (closing) return closing;
     closing = (async () => {
-      const stopped = await candidate.shutdown();
-      const usage = selectedBackend.resourceUsage();
-      // A repeated ProjectActivation shutdown returns an empty diagnostic list.
-      // Preserve the first observed lifecycle failure rather than clearing it.
-      shutdownReportedError ||= stopped.diagnostics.some(row => row.severity === "error");
-      if (shutdownReportedError ||
-          selectedBackend.openSessions() !== 0 || usage.guests !== 0 ||
-          usage.memoryBytes !== 0 || usage.binaryBytes !== 0 || existsSync(lease)) {
-        throw Error("Replacement candidate cleanup was not verified.");
+      const failures: unknown[] = [];
+      if (retireReplica) {
+        try { await retireReplica(); } catch (error) { failures.push(error); }
       }
+      try { await retire(); } catch (error) { failures.push(error); }
+      if (failures.length) throw new AggregateError(failures, "Replacement retirement was not verified.");
       closed = true;
       owner.pending = false;
     })().finally(() => { closing = undefined; });
     return closing;
   }
+
+  function run(checkpoint: CaptureReport, frozen?: FrozenTrial): Promise<LockedReplacementReport> {
+    if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
+    used = true;
+    rehearsal = (async () => {
+      const candidateBefore = selectedBackend.resourceUsage();
+      let result: ReplacementRehearsal;
+      let trial: ReplacementTrialReport | null = null;
+      try {
+        result = await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
+        if (frozen && result.status === "checkpoint-matched") {
+          // Reopen the exact old lock; no hooks or trial calls on the live parent.
+          replica = await activate(owner.store, owner.selection);
+          replicaBackend = backend(replica);
+          retireReplica = retirement(owner.store, replica, replicaBackend);
+          trial = await runReplacementTrial(replica.composition, candidate.composition, moduleId, frozen);
+        }
+      } finally {
+        await close();
+      }
+      return {
+        result, currentModules: current.modules, candidateModules: candidate.modules,
+        candidateBefore, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true,
+        ...(frozen ? { trial, ...(replicaBackend ? { replicaAfter: replicaBackend.resourceUsage() } : {}) } : {}),
+      };
+    })();
+    return rehearsal;
+  }
+
   return Object.freeze({
     modules: candidate.modules,
     rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport> {
-      if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
-      used = true;
-      rehearsal = (async () => {
-        const candidateBefore = selectedBackend.resourceUsage();
-        let result: ReplacementRehearsal;
-        try {
-          result = await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
-        } finally {
-          await close();
-        }
-        return {
-          result, currentModules: current.modules, candidateModules: candidate.modules,
-          candidateBefore, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true,
-        };
-      })();
-      return rehearsal;
+      return run(checkpoint);
+    },
+    compare(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport> {
+      const frozen = freezeTrial(plan, checkpoint);
+      return run(frozen.checkpoint, frozen);
     },
     async discard(): Promise<void> {
       if (rehearsal) {
@@ -193,4 +218,22 @@ export async function prepareLockedWasmReplacement(
       await close();
     },
   });
+}
+
+/** Verified per-activation retirement; retries never erase lifecycle errors. */
+function retirement(store: string, activation: ProjectActivation, selected: WasmBackend): () => Promise<void> {
+  const lease = join(store, ".cgp-store.composition-leases", activation.leaseId + ".json");
+  let shutdownReportedError = false;
+  let done = false;
+  return async () => {
+    if (done) return;
+    const stopped = await activation.shutdown();
+    const usage = selected.resourceUsage();
+    shutdownReportedError ||= stopped.diagnostics.some(row => row.severity === "error");
+    if (shutdownReportedError || selected.openSessions() !== 0 || usage.guests !== 0 ||
+        usage.memoryBytes !== 0 || usage.binaryBytes !== 0 || existsSync(lease)) {
+      throw Error("Replacement activation cleanup was not verified.");
+    }
+    done = true;
+  };
 }

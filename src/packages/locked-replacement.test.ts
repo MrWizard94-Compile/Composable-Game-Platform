@@ -49,6 +49,8 @@ async function setup(root: string) {
   await stage(provider(target, "1.2.0", slot), scriptedGuest({
     register: registration(slot), exportState: '{"count":0}', call: '{"count":0}',
   }));
+  // Same state behavior but wrong service output: R2 alone cannot reject this.
+  await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
   await stage(provider(other, "1.0.0", otherSlot), storeGuest(registration(otherSlot)));
   await stage(provider(other, "1.1.0", otherSlot), withCustomPadding(storeGuest(registration(otherSlot)), 4));
   function profile(version: string, otherVersion = "1.0.0") {
@@ -139,6 +141,80 @@ test("locked Wasm candidate preserves checkpoint, exact identities, baseline ser
       assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
     } finally { await current.shutdown(); }
     assert.equal(existsSync(leases), true);
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("independent oracle compares private exact-lock replicas and catches checkpoint-compatible behavioral regression", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-replacement-trial-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      const restored = await restoreSave(current.composition, {
+        ...initial.document,
+        slices: initial.document.slices.map(row => ({ ...row, payload: { count: row.moduleId === target ? 7 : 19 } })),
+      });
+      assert.equal(restored.ok, true);
+      const checkpoint = await captureSave(current.composition);
+      const plan = {
+        cases: [
+          { slotId: slot, input: null, expected: { count: 7 } },
+          { slotId: otherSlot, input: { probe: 1 }, expected: { count: 19 } },
+          { slotId: slot, input: { probe: 2 }, expected: { count: 7 } },
+          { slotId: otherSlot, input: null, expected: { count: 19 } },
+        ],
+        // Independent oracle, not learned from either guest's reported outputs.
+        expectedFinalSlices: [
+          { moduleId: target, version: "1.0.0", payload: { count: 7 } },
+          { moduleId: other, version: "1.0.0", payload: { count: 19 } },
+        ],
+      };
+      for (const [version, expected] of [
+        ["1.1.0", "matched"], ["1.3.0", "candidate-mismatch"], ["1.1.0", "baseline-invalid"],
+      ] as const) {
+        const next = await selection(version);
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const input = expected === "baseline-invalid"
+            ? { ...plan, cases: plan.cases.map(row => ({ ...row, expected: { count: -1 } })) } : plan;
+          const report = await candidate.compare(checkpoint, input);
+          assert.equal(report.result.status, "checkpoint-matched", JSON.stringify(report.result));
+          assert.equal(report.trial?.status, expected, JSON.stringify(report.trial));
+          assert.equal(report.trial?.samples.length, 4);
+          assert.equal(report.trial?.baselineFinalMatches, true);
+          assert.equal(report.trial?.candidateFinalMatches, true);
+          assert.match(report.trial!.planDigest, /^sha256:[0-9a-f]{64}$/);
+          assert.ok(report.trial!.samples.every(row => Number.isFinite(row.baseline.elapsedMs) &&
+            row.baseline.elapsedMs >= 0 && Number.isFinite(row.candidate.elapsedMs) && row.candidate.elapsedMs >= 0));
+          if (expected === "candidate-mismatch") {
+            assert.equal(report.trial!.samples.filter(row => row.baseline.ok && !row.candidate.ok).length, 2);
+          }
+          assert.equal(report.replicaAfter?.guests, 0);
+          assert.equal(report.replicaAfter?.memoryBytes, 0);
+          assert.equal(report.replicaAfter?.binaryBytes, 0);
+          assert.equal(report.candidateAfter.guests, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.deepEqual(await captureSave(current.composition), checkpoint);
+          await read(current, slot, 7);
+          await read(current, otherSlot, 19);
+        } finally { await candidate.discard(); }
+      }
+      const next = await selection("1.1.0");
+      const refused = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+      try {
+        assert.throws(() => refused.compare(checkpoint, { ...plan, cases: [] }), /1–32/);
+        const report = await refused.compare(checkpoint, {
+          ...plan, cases: plan.cases.filter(row => row.slotId === otherSlot),
+        });
+        assert.equal(report.trial?.status, "refused");
+        assert.equal(report.trial?.samples.length, 0);
+        assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+      } finally { await refused.discard(); }
+    } finally { await current.shutdown(); }
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }
 });

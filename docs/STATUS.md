@@ -6,6 +6,8 @@
 
 **R2 candidate:** [ADR 0023](adr/0023-exact-lock-isolated-replacement.md) extends replacement rehearsal to exact local Wasm locks under a fixed closed policy; candidate retirement and lease checks precede reporting. CI pending.
 
+**R3 candidate:** [ADR 0024](adr/0024-matched-service-behavior-trial.md) adds bounded independent service-output and final-state oracle comparisons on private exact-lock replicas, with descriptive timing and verified retirement. CI pending.
+
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 
 ## Implemented
