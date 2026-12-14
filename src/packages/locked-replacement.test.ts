@@ -319,3 +319,67 @@ test("exact locked Wasm activation captures only affected state under a held mai
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }
 });
+
+test("fresh scoped transfer rehearses exact candidate state, refuses wrong or stale fences and drops lossy candidates", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-scoped-transfer-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const next = await selection("1.1.0");
+    const bad = await selection("1.2.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      const restored = await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      });
+      assert.equal(restored.ok, true);
+      const before = await captureSave(current.composition);
+      const wrong = beginScopedMaintenance(current.composition, [other]);
+      try {
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          assert.equal((await candidate.rehearseScoped(wrong)).result.status, "refused");
+        } finally { await candidate.discard(); }
+      } finally { wrong.resume(); }
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        for (const variant of [
+          { selection: next, handle: { ...fence }, status: "refused" },
+          { selection: next, handle: fence, status: "scoped-transfer-matched" },
+          { selection: bad, handle: fence, status: "discard-candidate" },
+        ]) {
+          const candidate = await prepareLockedWasmReplacement(current, variant.selection.profile, variant.selection.lock, target);
+          try {
+            const pending = candidate.rehearseScoped(variant.handle);
+            await read(current, otherSlot, 19);
+            const report = await pending;
+            assert.equal(report.result.status, variant.status, JSON.stringify(report.result));
+            if (report.result.status === "scoped-transfer-matched") {
+              assert.deepEqual(report.result.restored, [target]);
+              assert.deepEqual(report.result.scope, [target, "org.example.counter-owner"].sort());
+              assert.deepEqual(report.result.notices.map(row => [row.code, row.moduleId]), [["save.absent", other]]);
+            }
+            assert.equal(report.candidateAfter.guests, 0);
+            assert.equal(report.candidateAfter.memoryBytes, 0);
+            assert.equal(report.candidateAfter.binaryBytes, 0);
+            assert.equal(report.candidateLeaseReleased, true);
+            assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+          } finally { await candidate.discard(); }
+        }
+      } finally { fence.resume(); }
+      const stale = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+      try { assert.equal((await stale.rehearseScoped(fence)).result.status, "refused"); }
+      finally { await stale.discard(); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      await read(current, slot, 7);
+      await read(current, otherSlot, 19);
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});

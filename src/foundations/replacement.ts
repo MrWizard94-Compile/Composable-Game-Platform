@@ -3,7 +3,8 @@ import { backendOf, runExclusive, sessionOf, type CompositionResult, type Resolv
 import { inProcessBackend } from "./backend.ts";
 import { encodeAbiJson } from "./abi.ts";
 import { freezeMigration, migrateCheckpoint, type StateMigrationPlan, type MigrationEvidence } from "./state-migration.ts";
-import { captureSave, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
+import { captureSave, captureScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
+import type { ScopedMaintenance } from "./scoped-maintenance.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 export type ReplacementReview =
@@ -14,7 +15,8 @@ export type ReplacementRehearsal =
   | { status: "refused"; reasons: string[] }
   | { status: "discard-candidate"; reasons: string[]; notices: SaveNotice[] }
   | { status: "checkpoint-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[] }
-  | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence };
+  | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence }
+  | { status: "scoped-transfer-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[] };
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -225,4 +227,82 @@ async function rehearseOnRoute(
       return discard("replacement.hook-error");
     }
   }, "restore");
+}
+
+/**
+ * R6 preflight on the private exact-lock route. Capture from the actual held
+ * source fence, import only affected declared slices into a disposable
+ * candidate, compare all candidate state, then recapture the same source
+ * fence. This does not install a route or grant ongoing transfer authority.
+ * The adapter owns candidate isolation and retirement. Caller owns the fence.
+ */
+export async function rehearseScopedTransfer(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string, maintenance: ScopedMaintenance,
+): Promise<ReplacementRehearsal> {
+  const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
+  if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
+    return refuse("replacement.reentrant");
+  }
+  const review = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+  if (!review.ok) return { status: "refused", reasons: review.reasons };
+  const scope = review.impact.reviewRequired;
+  const notices: SaveNotice[] = [];
+  const discard = (reason: string): ReplacementRehearsal => ({ status: "discard-candidate", reasons: [reason], notices });
+  try {
+    const source = await captureScopedCheckpoint(current, maintenance);
+    if (source.status !== "captured" || canonical(source.checkpoint.modules) !== canonical(scope)) {
+      return refuse("replacement.scoped-source");
+    }
+    // Capture the fresh candidate's entire declared state as an independent
+    // witness for slices that must not receive import hooks.
+    return await runExclusive(candidate, async (): Promise<ReplacementRehearsal> => {
+      const checked = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+      if (!checked.ok || canonical(checked) !== canonical(review)) return refuse("replacement.changed");
+      const before = await captureSave(candidate);
+      notices.push(...before.notices);
+      if (!before.ok || before.notices.length || !complete(candidate, before.document)) {
+        return discard("replacement.scoped-candidate-before");
+      }
+      const selected = new Map(source.checkpoint.slices.map(row => [row.moduleId, row]));
+      const expected = before.document.slices.map(row => selected.get(row.moduleId) ?? row);
+      if (selected.size !== source.checkpoint.slices.length ||
+          before.document.slices.filter(row => scope.includes(row.moduleId)).length !== selected.size ||
+          [...selected].some(([id, row]) => !scope.includes(id) ||
+            !before.document.slices.some(old => old.moduleId === id && old.version === row.version))) {
+        return discard("replacement.scoped-coverage");
+      }
+      // Ordinary restore receives a partial document on this exclusively
+      // owned candidate only. Its missing-slice warnings must exactly match
+      // the unaffected declared slices. No broad restore behavior changes.
+      const omitted = before.document.slices.filter(row => !selected.has(row.moduleId)).map(row => row.moduleId).sort(cmp);
+      const transferred = await restoreSave(candidate, {
+        ...before.document, slices: source.checkpoint.slices,
+      });
+      notices.push(...transferred.notices);
+      if (!transferred.ok ||
+          canonical([...transferred.applied].sort(cmp)) !== canonical([...selected.keys()].sort(cmp)) ||
+          transferred.notices.some(row => row.code !== "save.absent" || row.severity !== "warning") ||
+          canonical(transferred.notices.map(row => row.moduleId).sort()) !== canonical(omitted)) {
+        return discard("replacement.scoped-import");
+      }
+      const after = await captureSave(candidate);
+      notices.push(...after.notices);
+      if (!after.ok || after.notices.length || !complete(candidate, after.document) ||
+          state(after.document) !== state({ ...before.document, slices: expected })) {
+        return discard("replacement.scoped-state-mismatch");
+      }
+      // An old or released handle can never be substituted by a fresh fence.
+      // Affected source state must still equal the freshly captured source.
+      const again = await captureScopedCheckpoint(current, maintenance);
+      if (again.status !== "captured" || canonical(again.checkpoint) !== canonical(source.checkpoint)) {
+        return discard("replacement.scoped-source-changed");
+      }
+      const final = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+      if (!final.ok || canonical(final) !== canonical(review)) return discard("replacement.changed");
+      return { status: "scoped-transfer-matched", review, scope: [...scope],
+        restored: [...transferred.applied].sort(cmp), notices };
+    }, "restore");
+  } catch {
+    return discard("replacement.scoped-hook-error");
+  }
 }
