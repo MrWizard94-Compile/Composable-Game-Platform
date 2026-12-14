@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
   chmodSync,
   lstatSync,
@@ -130,4 +132,59 @@ test("unsafe include paths and resource-limit violations are refused", async (t)
     }),
     /overlap/,
   );
+});
+
+test("failed frozen staging publication preserves the original error and removes owned temporary trees", async (t) => {
+  const root = fixture(t);
+  const source = join(repositoryRoot, "examples/third-party-module");
+  const release = join(root, "release");
+  const staging = join(root, "staging");
+  const original = fs.renameSync;
+  const primary = Object.assign(new Error("injected staging publication failure"), { code: "EACCES" });
+  let intercepted = false;
+  const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === staging) {
+      intercepted = true;
+      assert.equal(lstatSync(from).mode & 0o222, 0);
+      assert.equal(lstatSync(join(String(from), "cgp-package.json")).mode & 0o222, 0);
+      throw primary;
+    }
+    return original(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(buildReleasePackage({
+      sourceDirectory: source, releaseDirectory: release, stagingDirectory: staging,
+    }), error => error === primary);
+    assert.equal(intercepted, true);
+    assert.deepEqual(readdirSync(root), []);
+  } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("failed summary publication removes both outputs and the private summary temporary directory", async (t) => {
+  const root = fixture(t);
+  const source = join(repositoryRoot, "examples/third-party-module");
+  const release = join(root, "release");
+  const staging = join(root, "staging");
+  const summaryFile = join(root, "summary.json");
+  const primary = new Error("injected summary publication failure");
+  const original = fs.renameSync;
+  let intercepted = false;
+  const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === summaryFile) {
+      intercepted = true;
+      assert.equal(lstatSync(staging).mode & 0o222, 0);
+      assert.equal(lstatSync(release).isDirectory(), true);
+      throw primary;
+    }
+    return original(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(buildReleasePackage({
+      sourceDirectory: source, releaseDirectory: release, stagingDirectory: staging, summaryFile,
+    }), error => error === primary);
+    assert.equal(intercepted, true);
+    assert.deepEqual(readdirSync(root), []);
+  } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
 });

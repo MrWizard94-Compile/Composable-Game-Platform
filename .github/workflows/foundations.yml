@@ -71,6 +71,9 @@ jobs:
         run: npx playwright install chromium
       - name: Typecheck
         run: npx tsc -p tsconfig.foundations.json --noEmit
+      - name: Verify release publication and cleanup
+        timeout-minutes: 5
+        run: node --experimental-strip-types --test --test-timeout=120000 src/packages/release-pipeline.test.ts src/packages/owned-tree.test.ts
       - name: Build and browser-test the CGP console
         shell: bash
         run: npm run console:check

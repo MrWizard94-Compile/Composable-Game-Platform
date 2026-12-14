@@ -22,6 +22,7 @@ import {
   type PackageFile,
 } from "./package-format.ts";
 import { validateReleasePackageDirectory } from "./package-directory.ts";
+import { removeOwnedTree } from "./owned-tree.ts";
 
 export type ReleaseRuntimeKind = "wasm-core" | "javascript-esm";
 
@@ -178,20 +179,6 @@ function collectPackageFiles(directory: string): PackageFile[] {
   }
   visit(directory, "");
   return files;
-}
-
-function removeSnapshot(directory: string): void {
-  if (!existsSync(directory)) return;
-  function thaw(current: string): void {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const absolute = join(current, entry.name);
-      if (entry.isDirectory() && !entry.isSymbolicLink()) thaw(absolute);
-      try { chmodSync(absolute, entry.isDirectory() ? 0o755 : 0o644); } catch {}
-    }
-    try { chmodSync(current, 0o755); } catch {}
-  }
-  thaw(directory);
-  rmSync(directory, { recursive: true, force: true });
 }
 
 function freezeSnapshot(directory: string): void {
@@ -352,13 +339,17 @@ export async function buildReleasePackage(
     throw new Error("Resolved release, staging, summary, and source paths must not overlap.");
   }
 
-  const releaseTemp = mkdtempSync(join(dirname(release), ".cgp-release-"));
-  const stagingTemp = mkdtempSync(join(dirname(staging), ".cgp-stage-"));
+  let releaseTemp: string | undefined;
+  let stagingTemp: string | undefined;
+  let summaryTempDirectory: string | undefined;
   let releasePublished = false;
   let stagingPublished = false;
   let summaryPublished = false;
+  let failure: { error: unknown } | undefined;
 
   try {
+    releaseTemp = mkdtempSync(join(dirname(release), ".cgp-release-"));
+    stagingTemp = mkdtempSync(join(dirname(staging), ".cgp-stage-"));
     const manifestBytes = readFileSync(join(source, "manifest.json"));
     const budget: ResourceBudget = { files: 0, totalBytes: 0 };
     chargeFile("manifest.json", manifestBytes.byteLength, budget);
@@ -437,18 +428,44 @@ export async function buildReleasePackage(
     renameSync(stagingTemp, staging);
     stagingPublished = true;
 
-    const summaryTemp = summaryPath + ".tmp-" + process.pid;
+    summaryTempDirectory = mkdtempSync(join(dirname(summaryPath), ".cgp-summary-"));
+    const summaryTemp = join(summaryTempDirectory, "summary.json");
     writeFileSync(summaryTemp, JSON.stringify(summary, null, 2) + "\n", { flag: "wx" });
     renameSync(summaryTemp, summaryPath);
     summaryPublished = true;
     return { summary, summaryPath };
   } catch (error) {
-    if (summaryPublished) rmSync(summaryPath, { force: true });
-    if (stagingPublished) removeSnapshot(staging);
-    if (releasePublished) rmSync(release, { recursive: true, force: true });
+    failure = { error };
     throw error;
   } finally {
-    rmSync(releaseTemp, { recursive: true, force: true });
-    rmSync(stagingTemp, { recursive: true, force: true });
+    // A failed publication may leave a frozen temporary snapshot. Thaw only
+    // trees created by this build, never a pre-existing output or symlink.
+    // Attempt every cleanup obligation, retaining the primary failure.
+    const errors: unknown[] = [];
+    const cleanup = (operation: () => void) => {
+      try { operation(); } catch (error) { errors.push(error); }
+    };
+    if (failure) {
+      if (summaryPublished) cleanup(() => rmSync(summaryPath, { force: true }));
+      if (stagingPublished) cleanup(() => removeOwnedTree(staging));
+      if (releasePublished) cleanup(() => removeOwnedTree(release));
+    }
+    if (releaseTemp !== undefined && !releasePublished) {
+      const path = releaseTemp;
+      cleanup(() => removeOwnedTree(path));
+    }
+    if (stagingTemp !== undefined && !stagingPublished) {
+      const path = stagingTemp;
+      cleanup(() => removeOwnedTree(path));
+    }
+    if (summaryTempDirectory !== undefined) {
+      const path = summaryTempDirectory;
+      cleanup(() => removeOwnedTree(path));
+    }
+    if (errors.length) {
+      throw new AggregateError(failure ? [failure.error, ...errors] : errors,
+        failure ? "Release build failed and cleanup was incomplete." : "Release published but temporary cleanup was incomplete.",
+        failure ? { cause: failure.error } : undefined);
+    }
   }
 }
