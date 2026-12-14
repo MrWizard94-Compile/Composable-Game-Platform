@@ -249,7 +249,7 @@ export function abiExports(funcBase: number): WasmSpec["exports"] {
 }
 
 /** Copies an imported JSON payload and later exports those same bytes. A call can echo its input bytes. */
-export function storeGuest(registerJson: string, echoCalls = false): Uint8Array {
+export function storeGuest(registerJson: string, echoCalls = false, mutateCountOnCall = false): Uint8Array {
   const register = text(registerJson);
   const initial = text('{"count":0}');
   const registerAt = 400;
@@ -275,7 +275,14 @@ export function storeGuest(registerJson: string, echoCalls = false): Uint8Array 
         ...op.end,
       ]
     : [];
+  // Negative-control fixture only: change the digit of the imported {count:N} state.
+  const mutate = mutateCountOnCall ? [
+    ...op.localGet(0), ...op.i32Const(5), ...op.i32Eq, ...op.if,
+    ...op.i32Const(stateAt + 9), ...op.i32Const(stateAt + 9), ...op.i32Load8U,
+    ...op.i32Const(1), ...op.i32Add, ...op.i32Store8, ...op.end,
+  ] : [];
   const copy: number[] = [
+    ...mutate,
     ...echo,
     ...op.localGet(0),
     ...op.i32Const(4),

@@ -3,7 +3,7 @@ import { analyzeModuleImpact } from "./impact.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
-type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; matchesGraph: () => boolean };
+type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -107,21 +107,44 @@ export type ScopedMaintenance = {
   readonly slots: readonly string[];
   /** Pending on timeout; the fence remains held until explicitly resumed. */
   drain(timeoutMs?: number): Promise<ScopedDrainReport>;
-  /** Resume or abandon maintenance; refused during capture or for stale handles. */
+  /** Resume or abandon maintenance; refused during capture, while pinned, or for stale handles. */
   resume(): boolean;
 };
 
 const handles = new WeakMap<ScopedMaintenance, { result: CompositionResult; fence: Fence }>();
 
-/** Internal capture admission. Neither a copied handle nor a caller-provided
- * module list confers access. Resume is refused while this lease is held.
- */
-export function admitScopedCapture(result: CompositionResult, handle: ScopedMaintenance) {
+/** Private continuation authority for a drained fence. Never exported by index.ts. */
+export type ScopedMaintenancePin = Readonly<{ valid(): boolean; release(): void }>;
+
+export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMaintenance): ScopedMaintenancePin | undefined {
   const state = ledgers.get(result);
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.capturing || !owned.fence.matchesGraph() ||
+      owned.fence.pin || owned.fence.capturing || !owned.fence.matchesGraph() ||
+      [...state.operations].some(op => affected(op, owned.fence))) return undefined;
+  const fence = owned.fence;
+  const pin: ScopedMaintenancePin = Object.freeze({
+    valid: () => state.fence === fence && fence.pin === pin && live(result) && fence.matchesGraph(),
+    release: () => {
+      if (fence.pin !== pin) return;
+      if (fence.capturing) throw Error("Cannot release maintenance pin during capture.");
+      delete fence.pin;
+    },
+  });
+  fence.pin = pin;
+  return pin;
+}
+
+/** Internal capture admission. Neither a copied handle nor a caller-provided
+ * module list confers access. Resume is refused while this lease is held.
+ */
+export function admitScopedCapture(result: CompositionResult, handle: ScopedMaintenance, pin?: ScopedMaintenancePin) {
+  const state = ledgers.get(result);
+  const owned = handles.get(handle);
+  if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
+      !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
+      owned.fence.capturing || owned.fence.pin !== pin || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const modules: ReadonlySet<string> = new Set(fence.modules);
@@ -135,7 +158,7 @@ export function admitScopedCapture(result: CompositionResult, handle: ScopedMain
     modules,
     expected,
     valid: () => state.fence === fence && fence.capturing && state.operations.has(operation) &&
-      live(result) && fence.matchesGraph(),
+      live(result) && fence.pin === pin && fence.matchesGraph(),
     release: () => {
       if (!state.operations.delete(operation)) return;
       fence.capturing = false;
@@ -206,7 +229,7 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
       return { status: remaining === 0 ? "drained" : "pending", pending: remaining };
     },
     resume(): boolean {
-      if (!owns() || fence.capturing) return false;
+      if (!owns() || fence.capturing || fence.pin) return false;
       delete state.fence;
       return true;
     },

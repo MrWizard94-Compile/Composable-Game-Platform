@@ -3,7 +3,7 @@ import type { CompositionResult, LifecycleContext } from "./host.ts";
 import { FOUNDATIONS_API, backendOf, invokeAdmittedHook, moduleImplementation, moduleMemory, runExclusive } from "./host.ts";
 import { inSaveZone, runInSaveZone } from "./save-zone.ts";
 import { parseSemVer } from "./semver.ts";
-import { admitScopedCapture, admitScopedOperation, type ScopedMaintenance } from "./scoped-maintenance.ts";
+import { admitScopedCapture, admitScopedOperation, type ScopedMaintenance, type ScopedMaintenancePin } from "./scoped-maintenance.ts";
 import { encodeAbiJson } from "./abi.ts";
 
 /**
@@ -151,10 +151,23 @@ export function captureSave(result: CompositionResult): Promise<CaptureReport> {
  * No restore or handoff authority is granted. Unaffected routes remain admitted.
  * The owner must preserve graph identity and ensure export hooks are read-only.
  */
-export async function captureScopedCheckpoint(
+export function captureScopedCheckpoint(
   result: CompositionResult, maintenance: ScopedMaintenance,
 ): Promise<ScopedCheckpointReport> {
-  const lease = admitScopedCapture(result, maintenance);
+  return captureScoped(result, maintenance);
+}
+
+/** Internal exact-pin capture; no caller-selected module subset. */
+export function capturePinnedScopedCheckpoint(
+  result: CompositionResult, maintenance: ScopedMaintenance, pin: ScopedMaintenancePin,
+): Promise<ScopedCheckpointReport> {
+  return captureScoped(result, maintenance, pin);
+}
+
+async function captureScoped(
+  result: CompositionResult, maintenance: ScopedMaintenance, pin?: ScopedMaintenancePin,
+): Promise<ScopedCheckpointReport> {
+  const lease = admitScopedCapture(result, maintenance, pin);
   if (!lease) return { status: "refused", notices: [
     notice("error", "save.maintenance", "Scoped capture requires this composition's held, drained and unchanged fence."),
   ] };

@@ -3,8 +3,9 @@ import { backendOf, runExclusive, sessionOf, type CompositionResult, type Resolv
 import { inProcessBackend } from "./backend.ts";
 import { encodeAbiJson } from "./abi.ts";
 import { freezeMigration, migrateCheckpoint, type StateMigrationPlan, type MigrationEvidence } from "./state-migration.ts";
-import { captureSave, captureScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
-import type { ScopedMaintenance } from "./scoped-maintenance.ts";
+import { captureSave, capturePinnedScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
+import type { ScopedMaintenance, ScopedMaintenancePin } from "./scoped-maintenance.ts";
+import { callService } from "./dispatch.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 export type ReplacementReview =
@@ -16,7 +17,8 @@ export type ReplacementRehearsal =
   | { status: "discard-candidate"; reasons: string[]; notices: SaveNotice[] }
   | { status: "checkpoint-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[] }
   | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence }
-  | { status: "scoped-transfer-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[] };
+  | { status: "scoped-transfer-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[] }
+  | { status: "service-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number };
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -229,6 +231,33 @@ async function rehearseOnRoute(
   }, "restore");
 }
 
+export type ServiceHandoffPlan = { slotId: string; cases: { input: unknown; expected: unknown }[] };
+
+/** Freeze the caller's independent oracle before any candidate invocation. */
+export function freezeServiceHandoff(input: unknown): ServiceHandoffPlan {
+  const encoded = encodeAbiJson(input);
+  if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) {
+    throw Error("Service handoff requires bounded JSON.");
+  }
+  const plan: unknown = JSON.parse(encoded.json);
+  const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  if (!exact(plan, ["slotId", "cases"]) || typeof plan.slotId !== "string" ||
+      plan.slotId.length === 0 || !Array.isArray(plan.cases) || plan.cases.length < 1 ||
+      plan.cases.length > 16 || !plan.cases.every(row => exact(row, ["input", "expected"]))) {
+    throw Error("Service handoff requires one slot and 1–16 independent oracle cases.");
+  }
+  return plan as ServiceHandoffPlan;
+}
+
+function readOnlyTarget(result: CompositionResult, slotId: string, moduleId: string): boolean {
+  const slot = result.slots.find(row => row.slotId === slotId);
+  const providers = result.contributions.filter(row => row.slotId === slotId);
+  return slot?.kind === "service" && slot.status === "ok" && slot.mutates === false &&
+    providers.length === 1 && providers[0]?.moduleId === moduleId;
+}
+
 /**
  * R6 preflight on the private exact-lock route. Capture from the actual held
  * source fence, import only affected declared slices into a disposable
@@ -238,6 +267,7 @@ async function rehearseOnRoute(
  */
 export async function rehearseScopedTransfer(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, maintenance: ScopedMaintenance,
+  pin: ScopedMaintenancePin, handoff?: ServiceHandoffPlan,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -246,10 +276,15 @@ export async function rehearseScopedTransfer(
   const review = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   const scope = review.impact.reviewRequired;
+  if (!pin.valid()) return refuse("replacement.scoped-source");
+  if (handoff && (!maintenance.slots.includes(handoff.slotId) ||
+      !readOnlyTarget(current, handoff.slotId, moduleId) || !readOnlyTarget(candidate, handoff.slotId, moduleId))) {
+    return refuse("replacement.handoff-route");
+  }
   const notices: SaveNotice[] = [];
   const discard = (reason: string): ReplacementRehearsal => ({ status: "discard-candidate", reasons: [reason], notices });
   try {
-    const source = await captureScopedCheckpoint(current, maintenance);
+    const source = await capturePinnedScopedCheckpoint(current, maintenance, pin);
     if (source.status !== "captured" || canonical(source.checkpoint.modules) !== canonical(scope)) {
       return refuse("replacement.scoped-source");
     }
@@ -291,16 +326,41 @@ export async function rehearseScopedTransfer(
           state(after.document) !== state({ ...before.document, slices: expected })) {
         return discard("replacement.scoped-state-mismatch");
       }
+      // The source remains fenced for the complete service window. No
+      // fallback, candidate route disclosure, or parallel source execution.
+      if (handoff) {
+        for (const row of handoff.cases) {
+          if (!pin.valid() || !readOnlyTarget(candidate, handoff.slotId, moduleId)) {
+            return discard("replacement.handoff-authority");
+          }
+          const reply = await callService(candidate, handoff.slotId, JSON.parse(JSON.stringify(row.input)));
+          const output = reply.ok ? encodeAbiJson(reply.output) : undefined;
+          if (!reply.ok || reply.moduleId !== moduleId || !output?.ok ||
+              new TextEncoder().encode(output.json).byteLength > 256 * 1024 ||
+              canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
+            return discard("replacement.handoff-output");
+          }
+          const unchanged = await captureSave(candidate);
+          notices.push(...unchanged.notices);
+          if (!pin.valid() || !unchanged.ok || unchanged.notices.length || !complete(candidate, unchanged.document) ||
+              state(unchanged.document) !== state({ ...before.document, slices: expected })) {
+            return discard("replacement.handoff-state");
+          }
+        }
+      }
       // An old or released handle can never be substituted by a fresh fence.
       // Affected source state must still equal the freshly captured source.
-      const again = await captureScopedCheckpoint(current, maintenance);
+      const again = await capturePinnedScopedCheckpoint(current, maintenance, pin);
       if (again.status !== "captured" || canonical(again.checkpoint) !== canonical(source.checkpoint)) {
         return discard("replacement.scoped-source-changed");
       }
       const final = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
       if (!final.ok || canonical(final) !== canonical(review)) return discard("replacement.changed");
-      return { status: "scoped-transfer-matched", review, scope: [...scope],
-        restored: [...transferred.applied].sort(cmp), notices };
+      const common = { review, scope: [...scope], restored: [...transferred.applied].sort(cmp), notices };
+      if (!pin.valid()) return discard("replacement.handoff-authority");
+      return handoff
+        ? { status: "service-handoff-matched", ...common, slotId: handoff.slotId, calls: handoff.cases.length }
+        : { status: "scoped-transfer-matched", ...common };
     }, "restore");
   } catch {
     return discard("replacement.scoped-hook-error");

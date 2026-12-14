@@ -17,9 +17,9 @@ const otherSlot = "example.independent";
 function manifest(moduleId: string, version: string, fields: object) {
   return { moduleId, name: moduleId, version, moduleApi: "^1.0.0", ...fields };
 }
-function owner(moduleId: string, name: string) {
+function owner(moduleId: string, name: string, readOnly = false) {
   return manifest(moduleId, "1.0.0", {
-    exposesSlots: [{ slotId: name, contract: name, contractVersion: "1.0.0", kind: "service", required: true }],
+    exposesSlots: [{ slotId: name, contract: name, contractVersion: "1.0.0", kind: "service", required: true, ...(readOnly ? { mutates: false } : {}) }],
   });
 }
 function provider(moduleId: string, version: string, name: string, saveVersion = "1.0.0") {
@@ -30,7 +30,7 @@ function provider(moduleId: string, version: string, name: string, saveVersion =
 function registration(name: string): string {
   return JSON.stringify({ contributions: [{ slotId: name, id: "state", dispatch: true }] });
 }
-async function setup(root: string) {
+async function setup(root: string, readOnly = false) {
   const store = join(root, "store");
   async function stage(m: ReturnType<typeof manifest>, bytes: Uint8Array) {
     const dir = join(root, m.moduleId + "-" + m.version);
@@ -42,7 +42,7 @@ async function setup(root: string) {
     writeFileSync(join(dir, "module.wasm"), bytes);
     await registerStagedPackage(dir, store);
   }
-  await stage(owner("org.example.counter-owner", slot), scriptedGuest());
+  await stage(owner("org.example.counter-owner", slot, readOnly), scriptedGuest());
   await stage(owner("org.example.independent-owner", otherSlot), scriptedGuest());
   await stage(provider(target, "1.0.0", slot), storeGuest(registration(slot)));
   await stage(provider(target, "1.1.0", slot), withCustomPadding(storeGuest(registration(slot)), 4));
@@ -51,6 +51,7 @@ async function setup(root: string) {
   }));
   // Same state behavior but wrong service output: R2 alone cannot reject this.
   await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
+  if (readOnly) await stage(provider(target, "1.4.0", slot), storeGuest(registration(slot), false, true));
   await stage(provider(target, "2.0.0", slot, "2.0.0"), storeGuest(registration(slot)));
   await stage(provider(target, "2.1.0", slot, "2.0.0"), scriptedGuest({
     register: registration(slot), exportState: '{"total":0}', call: '{"total":0}',
@@ -376,6 +377,68 @@ test("fresh scoped transfer rehearses exact candidate state, refuses wrong or st
       const stale = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
       try { assert.equal((await stale.rehearseScoped(fence)).result.status, "refused"); }
       finally { await stale.discard(); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      await read(current, slot, 7);
+      await read(current, otherSlot, 19);
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("bounded read-only service handoff pins source through retirement and refuses wrong routes, output and state changes", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-service-handoff-"));
+  try {
+    const { store, selection } = await setup(root, true);
+    const original = await selection("1.0.0");
+    const next = await selection("1.1.0");
+    const echo = await selection("1.3.0");
+    const mutating = await selection("1.4.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      assert.equal((await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      })).ok, true);
+      const before = await captureSave(current.composition);
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        const good = { slotId: slot, cases: [{ input: null, expected: { count: 7 } }, { input: { request: 2 }, expected: { count: 7 } }] };
+        const cases = [
+          { selection: next, plan: { ...good, slotId: otherSlot }, status: "refused", reason: "replacement.handoff-route" },
+          { selection: next, plan: good, status: "service-handoff-matched" },
+          { selection: echo, plan: good, status: "discard-candidate", reason: "replacement.handoff-output" },
+          // Output agrees with the oracle, but the declared state has changed.
+          { selection: mutating, plan: { slotId: slot, cases: [{ input: null, expected: { count: 8 } }] }, status: "discard-candidate", reason: "replacement.handoff-state" },
+        ];
+        for (const row of cases) {
+          const candidate = await prepareLockedWasmReplacement(current, row.selection.profile, row.selection.lock, target);
+          try {
+            assert.throws(() => candidate.rehearseServiceHandoff(fence, { slotId: slot, cases: [] }), /1–16/);
+            const pending = candidate.rehearseServiceHandoff(fence, row.plan);
+            assert.equal(fence.resume(), false);
+            assert.equal((await captureScopedCheckpoint(current.composition, fence)).status, "refused");
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            await read(current, otherSlot, 19);
+            const report = await pending;
+            assert.equal(report.result.status, row.status, JSON.stringify(report.result));
+            if (report.result.status === "service-handoff-matched") {
+              assert.equal(report.result.calls, 2);
+              assert.equal(report.result.slotId, slot);
+              assert.deepEqual(report.result.restored, [target]);
+            } else if ("reasons" in report.result) assert.deepEqual(report.result.reasons, [row.reason]);
+            assert.equal(report.candidateAfter.guests, 0);
+            assert.equal(report.candidateAfter.memoryBytes, 0);
+            assert.equal(report.candidateAfter.binaryBytes, 0);
+            assert.equal(report.candidateLeaseReleased, true);
+            assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+          } finally { await candidate.discard(); }
+        }
+      } finally { assert.equal(fence.resume(), true); }
       assert.deepEqual(await captureSave(current.composition), before);
       await read(current, slot, 7);
       await read(current, otherSlot, 19);
