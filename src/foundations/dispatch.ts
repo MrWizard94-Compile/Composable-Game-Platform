@@ -1,6 +1,7 @@
 import type { CompositionResult, ContributionRecord } from "./host.ts";
 import { contributionsFor, laneKindOf, noteDirectMutation, runExclusive, sessionOf } from "./host.ts";
 import { runInSaveZone, inDirectMutation, inLane, runInDirectMutation } from "./save-zone.ts";
+import { admitScopedOperation, MAINTENANCE_REASON } from "./scoped-maintenance.ts";
 
 /**
  * Caller-initiated execution for three slot kinds.
@@ -106,6 +107,13 @@ function refuse(slotId: string, result: CompositionResult, kind: "subscriber" | 
 }
 
 export async function publish(result: CompositionResult, slotId: string, event: unknown): Promise<PublishReport> {
+  const release = admitScopedOperation(result, slotId);
+  if (!release) return { ok: false, slotId, deliveries: [], reason: MAINTENANCE_REASON };
+  try { return await publishAdmitted(result, slotId, event); }
+  finally { release(); }
+}
+
+async function publishAdmitted(result: CompositionResult, slotId: string, event: unknown): Promise<PublishReport> {
   const reason = refuse(slotId, result, "subscriber");
   if (reason) return { ok: false, slotId, deliveries: [], reason };
 
@@ -145,6 +153,13 @@ async function deliver(result: CompositionResult, contribution: ContributionReco
 }
 
 export async function runPipeline(result: CompositionResult, slotId: string, input: unknown): Promise<PipelineReport> {
+  const release = admitScopedOperation(result, slotId);
+  if (!release) return { ok: false, slotId, output: input, stages: [], reason: MAINTENANCE_REASON };
+  try { return await runPipelineAdmitted(result, slotId, input); }
+  finally { release(); }
+}
+
+async function runPipelineAdmitted(result: CompositionResult, slotId: string, input: unknown): Promise<PipelineReport> {
   const reason = refuse(slotId, result, "pipeline");
   if (reason) return { ok: false, slotId, output: input, stages: [], reason };
 
@@ -195,7 +210,14 @@ export async function runPipeline(result: CompositionResult, slotId: string, inp
   return { ok: true, slotId, output: value, stages };
 }
 
-export function callService(result: CompositionResult, slotId: string, input: unknown): Promise<ServiceReport> {
+export async function callService(result: CompositionResult, slotId: string, input: unknown): Promise<ServiceReport> {
+  const release = admitScopedOperation(result, slotId);
+  if (!release) return { ok: false, slotId, reason: MAINTENANCE_REASON };
+  try { return await callServiceAdmitted(result, slotId, input); }
+  finally { release(); }
+}
+
+function callServiceAdmitted(result: CompositionResult, slotId: string, input: unknown): Promise<ServiceReport> {
   const slot = result.slots.find((item) => item.slotId === slotId);
   const mutates = slot?.kind === "service" && slot.mutates;
   if (!mutates || inLane(result) || inDirectMutation(result)) return callServiceNow(result, slotId, input);

@@ -64,3 +64,6 @@ export type { ImpactEdge, ModuleImpactReport } from "./impact.ts";
 
 export { reviewReplacement, rehearseReplacement } from "./replacement.ts";
 export type { ReplacementReview, ReplacementRehearsal } from "./replacement.ts";
+
+export { beginScopedMaintenance } from "./scoped-maintenance.ts";
+export type { ScopedMaintenance, ScopedDrainReport } from "./scoped-maintenance.ts";

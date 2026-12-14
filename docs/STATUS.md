@@ -8,7 +8,9 @@
 
 **R3 integrated:** [ADR 0024](adr/0024-matched-service-behavior-trial.md) adds bounded independent service-output and final-state oracle comparisons on private exact-lock replicas, with descriptive timing and verified retirement.
 
-**R4 candidate:** [ADR 0025](adr/0025-explicit-versioned-state-migration.md) adds explicit, lossless version-bound state migration rehearsal. It preserves the strict same-schema route. CI pending.
+**R4 integrated:** [ADR 0025](adr/0025-explicit-versioned-state-migration.md) adds explicit, lossless version-bound state migration rehearsal. It preserves the strict same-schema route.
+
+**R5 candidate:** [ADR 0026](adr/0026-scoped-dispatch-admission-and-drain.md) adds a scoped public dispatch fence, admission tracking and bounded drain. CI pending; not full execution quiescence.
 
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 

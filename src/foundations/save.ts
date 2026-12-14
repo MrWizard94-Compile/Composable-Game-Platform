@@ -3,6 +3,7 @@ import type { CompositionResult, LifecycleContext } from "./host.ts";
 import { FOUNDATIONS_API, backendOf, moduleImplementation, moduleMemory, runExclusive, sessionOf } from "./host.ts";
 import { inSaveZone, runInSaveZone } from "./save-zone.ts";
 import { parseSemVer } from "./semver.ts";
+import { admitScopedOperation } from "./scoped-maintenance.ts";
 
 /**
  * A save document is a list of JSON slices. Each slice belongs to one module.
@@ -123,7 +124,12 @@ export function captureSave(result: CompositionResult): Promise<CaptureReport> {
       notices: [notice("error", "save.reentrant", REENTER)],
     });
   }
-  return runExclusive(result, () => captureBody(result), "capture");
+  const release = admitScopedOperation(result);
+  if (!release) return Promise.resolve({
+    ok: false, document: emptyDocument(result),
+    notices: [notice("error", "save.maintenance", "Save refused during scoped maintenance.")],
+  });
+  return runExclusive(result, () => captureBody(result), "capture").finally(release);
 }
 
 async function captureBody(result: CompositionResult): Promise<CaptureReport> {
@@ -183,7 +189,12 @@ export function restoreSave(result: CompositionResult, document: unknown): Promi
       notices: [notice("error", "save.reentrant", REENTER)],
     });
   }
-  return runExclusive(result, () => restoreBody(result, document), "restore");
+  const release = admitScopedOperation(result);
+  if (!release) return Promise.resolve({
+    ok: false, applied: [],
+    notices: [notice("error", "save.maintenance", "Restore refused during scoped maintenance.")],
+  });
+  return runExclusive(result, () => restoreBody(result, document), "restore").finally(release);
 }
 
 async function restoreBody(result: CompositionResult, document: unknown): Promise<RestoreReport> {

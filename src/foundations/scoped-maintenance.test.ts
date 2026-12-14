@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compose, type ModulePackage } from "./host.ts";
+import { IN_PROCESS_POLICY } from "./backend.ts";
+import { callService, publish, runPipeline } from "./dispatch.ts";
+import { captureSave, restoreSave } from "./save.ts";
+import { beginScopedMaintenance } from "./scoped-maintenance.ts";
+
+const owner = "org.example.owner";
+const target = "org.example.target";
+const peer = "org.example.peer";
+const independent = "org.example.independent";
+const isolatedOwner = "org.example.isolated-owner";
+const ask = "example.ask";
+const pipe = "example.pipe";
+const events = "example.events";
+const other = "example.other";
+function manifest(moduleId: string, fields: object = {}) {
+  return { moduleId, name: moduleId, version: "1.0.0", moduleApi: "^1.0.0", ...fields };
+}
+function exposed(slotId: string, kind: string, extra: object = {}) {
+  return { slotId, contract: slotId, contractVersion: "1.0.0", kind, ...extra };
+}
+function connect(slot: string) { return { slot, contract: slot + "/1" }; }
+function latch() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+async function fixture() {
+  const entered = latch();
+  const proceed = latch();
+  const saveEntered = latch();
+  const saveProceed = latch();
+  let calls = 0;
+  let peerCalls = 0;
+  let otherCalls = 0;
+  let holdSave = false;
+  const packages: ModulePackage[] = [
+    { manifest: manifest(owner, { exposesSlots: [
+      exposed(ask, "service"), exposed(pipe, "pipeline"), exposed(events, "subscriber"),
+    ] }) },
+    { manifest: manifest(target, { connectsTo: [ask, pipe, events].map(connect), save: { version: "1.0.0" } }),
+      implementation: {
+        register(ctx) {
+          ctx.contribute(ask, { id: "answer", payload: async (value: unknown) => {
+            calls++;
+            if (value === "hold") { entered.release(); await proceed.promise; }
+            return value;
+          } });
+          ctx.contribute(pipe, { id: "fold", order: 1, payload: (value: unknown) => Number(value) + 1 });
+          ctx.contribute(events, { id: "event", order: 1, payload: () => { calls++; } });
+        },
+        async exportState() {
+          if (holdSave) { saveEntered.release(); await saveProceed.promise; }
+          return { calls };
+        },
+        importState() {},
+      },
+    },
+    { manifest: manifest(peer, { connectsTo: [pipe, events].map(connect) }),
+      implementation: { register(ctx) {
+        ctx.contribute(pipe, { id: "peer-fold", order: 2, payload: (value: unknown) => { peerCalls++; return Number(value) * 2; } });
+        ctx.contribute(events, { id: "peer-event", order: 2, payload: () => { peerCalls++; } });
+      } },
+    },
+    { manifest: manifest(isolatedOwner, { exposesSlots: [exposed(other, "service", { mutates: false })] }) },
+    { manifest: manifest(independent, { connectsTo: [connect(other)] }),
+      implementation: { register(ctx) {
+        ctx.contribute(other, { id: "independent", payload: () => ++otherCalls });
+      } },
+    },
+  ];
+  const result = await compose(packages, { policy: IN_PROCESS_POLICY });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  return { result, entered, proceed, saveEntered, saveProceed, holdSave: () => { holdSave = true; },
+    counts: () => ({ calls, peerCalls, otherCalls }) };
+}
+
+test("scoped fence drains admitted and queued service calls, blocks whole shared routes, leaves independent read-only service available", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  try {
+    const pending = callService(f.result, ask, "hold");
+    await f.entered.promise;
+    const queued = callService(f.result, ask, "queued");
+    const fence = beginScopedMaintenance(f.result, [target]);
+    try {
+      assert.deepEqual(fence.modules, [owner, peer, target].sort());
+      assert.deepEqual(fence.slots, [ask, pipe, events].sort());
+      assert.throws(() => beginScopedMaintenance(f.result, [independent]), /already held/);
+      assert.deepEqual(await fence.drain(0), { status: "pending", pending: 2 });
+      assert.deepEqual(await fence.drain(5), { status: "pending", pending: 2 });
+      assert.equal((await callService(f.result, ask, "new")).ok, false);
+      assert.deepEqual((await publish(f.result, events, null)).deliveries, []);
+      const blocked = await runPipeline(f.result, pipe, 4);
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.output, 4);
+      assert.deepEqual(blocked.stages, []);
+      assert.deepEqual(f.counts(), { calls: 1, peerCalls: 0, otherCalls: 0 });
+      assert.equal((await callService(f.result, other, null)).output, 1);
+      assert.equal((await captureSave(f.result)).notices[0]?.code, "save.maintenance");
+      assert.equal((await restoreSave(f.result, {})).notices[0]?.code, "save.maintenance");
+      f.proceed.release();
+      assert.equal((await pending).output, "hold");
+      assert.equal((await queued).output, "queued");
+      assert.deepEqual(await fence.drain(500), { status: "drained", pending: 0 });
+      assert.equal((await callService(f.result, ask, "still blocked")).ok, false);
+      assert.equal(fence.resume(), true);
+      assert.equal((await runPipeline(f.result, pipe, 4)).output, 10);
+      assert.equal((await publish(f.result, events, null)).ok, true);
+      assert.equal((await callService(f.result, ask, "resumed")).output, "resumed");
+      const next = beginScopedMaintenance(f.result, [target]);
+      try {
+        assert.equal(fence.resume(), false);
+        assert.equal((await fence.drain()).status, "inactive");
+        assert.equal((await callService(f.result, ask, null)).ok, false);
+      } finally { next.resume(); }
+    } finally { f.proceed.release(); fence.resume(); }
+  } finally { f.proceed.release(); await f.result.shutdown(); }
+});
+
+test("a pre-admitted save is counted, new saves refuse, explicit resume invalidates old drain", { timeout: 5000 }, async () => {
+  const f = await fixture();
+  try {
+    f.holdSave();
+    const capture = captureSave(f.result);
+    await f.saveEntered.promise;
+    const fence = beginScopedMaintenance(f.result, [target]);
+    try {
+      assert.deepEqual(await fence.drain(0), { status: "pending", pending: 1 });
+      assert.equal((await captureSave(f.result)).ok, false);
+      assert.equal((await callService(f.result, other, null)).ok, true);
+      const waiting = fence.drain(500);
+      assert.equal(fence.resume(), true);
+      f.saveProceed.release();
+      assert.equal((await capture).ok, true);
+      assert.equal((await waiting).status, "inactive");
+    } finally { f.saveProceed.release(); fence.resume(); }
+  } finally { f.saveProceed.release(); await f.result.shutdown(); }
+});
+
+test("maintenance refuses unknown targets, invalid waits, and inactive compositions", async () => {
+  const f = await fixture();
+  try {
+    assert.throws(() => beginScopedMaintenance(f.result, ["org.example.unknown"]), /known changed module/);
+    const fence = beginScopedMaintenance(f.result, [target]);
+    await assert.rejects(fence.drain(-1), /timeout/);
+    assert.equal((await fence.drain(0)).status, "drained");
+    await f.result.shutdown();
+    assert.equal((await fence.drain(0)).status, "inactive");
+    fence.resume();
+    assert.throws(() => beginScopedMaintenance(f.result, [target]), /live composition/);
+  } finally { await f.result.shutdown(); }
+});
