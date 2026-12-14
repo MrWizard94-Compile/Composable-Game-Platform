@@ -1,6 +1,6 @@
-# Composable Game Platform
+# Composable Modularized Software Platform (CMSP)
 
-**Project mission:** Domain-neutral composition of independently authored game modules. Lantern Court, Gate Drill, and Moorline are reference compositions and are not part of Foundations. The World view authors a `cgp.scene/1` document without naming those games.
+**Project mission:** Domain-neutral composition of independently authored software modules. Formerly CGP; existing CGP identifiers remain compatibility contracts. Lantern Court, Gate Drill, and Moorline are reference compositions and are not part of Foundations. The World view authors a `cgp.scene/1` document without naming those games.
 
 **Canonical Constitution:** https://github.com/MrWizard94-Compile/Agents-Constitution
 

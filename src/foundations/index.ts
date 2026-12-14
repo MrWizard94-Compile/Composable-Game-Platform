@@ -58,3 +58,6 @@ export { createCrossBackend, CROSS_POLICY } from "./cross-backend.ts";
 export { ABI_HOOK, ABI_ID, encodeAbiJson, isAbiHandle } from "./abi.ts";
 export type { AbiHandle } from "./abi.ts";
 export type { Diagnostic, PhaseName, PhaseRecord } from "./diagnostics.ts";
+
+export { analyzeModuleImpact } from "./impact.ts";
+export type { ImpactEdge, ModuleImpactReport } from "./impact.ts";

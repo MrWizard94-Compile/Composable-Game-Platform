@@ -1,10 +1,10 @@
-# Composable Game Platform
+# Composable Modularized Software Platform (CMSP)
 
-A minimal host for independently packaged game systems. The Foundations know how to load, validate, order, and shut down modules. They do not know what a tree, a light, or a weapon is.
+Formerly Composable Game Platform (CGP). A domain-neutral host for independently packaged, composable software systems. The Foundations know how to load, validate, order, and shut down modules. They do not know what a tree, a light, or a weapon is.
 
 Lantern Court is the first reference game. It is assembled from modules on the simulation ledger. The Play view in the console launches it. Rules and controls are in [docs/games/lantern-court.md](docs/games/lantern-court.md).
 
-This repository is separate from STRATA.
+This repository is separate from STRATA. Existing CGP interfaces, package identifiers and executable branding remain compatible during the name migration. See [ADR 0021](docs/adr/0021-cmsp-identity-and-module-impact.md) for the migration boundary and the read-only module impact API.
 
 ## CGP browser console
 
