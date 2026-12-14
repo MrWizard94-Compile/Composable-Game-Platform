@@ -51,6 +51,10 @@ async function setup(root: string) {
   }));
   // Same state behavior but wrong service output: R2 alone cannot reject this.
   await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
+  await stage({ ...provider(target, "2.0.0", slot), save: { version: "2.0.0" } }, storeGuest(registration(slot)));
+  await stage({ ...provider(target, "2.1.0", slot), save: { version: "2.0.0" } }, scriptedGuest({
+    register: registration(slot), exportState: '{"total":0}', call: '{"total":0}',
+  }));
   await stage(provider(other, "1.0.0", otherSlot), storeGuest(registration(otherSlot)));
   await stage(provider(other, "1.1.0", otherSlot), withCustomPadding(storeGuest(registration(otherSlot)), 4));
   function profile(version: string, otherVersion = "1.0.0") {
@@ -214,6 +218,67 @@ test("independent oracle compares private exact-lock replicas and catches checkp
         assert.equal(report.trial?.samples.length, 0);
         assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
       } finally { await refused.discard(); }
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("explicit version migration preserves all values and refuses invalid plans and lossy candidate", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-version-migration-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      const restored = await restoreSave(current.composition, {
+        ...initial.document,
+        slices: initial.document.slices.map(row => ({
+          ...row, payload: row.moduleId === target ? { count: 7, metadata: { tag: "kept" } } : { count: 19 },
+        })),
+      });
+      assert.equal(restored.ok, true, JSON.stringify(restored));
+      const checkpoint = await captureSave(current.composition);
+      assert.equal(checkpoint.ok, true);
+      const plan = {
+        fromSchema: "1.0.0", toSchema: "2.0.0",
+        renames: [{ from: "count", to: "total" }],
+        expectedPayload: { total: 7, metadata: { tag: "kept" } },
+      };
+      const next = await selection("2.0.0");
+      const bad = await selection("2.1.0");
+      const trials = [
+        { next, plan, status: "migration-matched" },
+        { next, plan: { ...plan, fromSchema: "0.9.0" }, status: "refused" },
+        { next, plan: { ...plan, toSchema: "3.0.0" }, status: "refused" },
+        { next, plan: { ...plan, renames: [{ from: "count", to: "metadata" }] }, status: "refused" },
+        { next, plan: { ...plan, renames: [{ from: "missing", to: "total" }] }, status: "refused" },
+        { next, plan: { ...plan, expectedPayload: { total: 7 } }, status: "refused" },
+        { next, plan: { ...plan, renames: [{ from: "count", to: "__proto__" }] }, status: "refused" },
+        { next: bad, plan, status: "discard-candidate" },
+      ];
+      const strict = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+      try { assert.equal((await strict.rehearse(checkpoint)).result.status, "refused"); }
+      finally { await strict.discard(); }
+      for (const row of trials) {
+        const candidate = await prepareLockedWasmReplacement(current, row.next.profile, row.next.lock, target);
+        try {
+          const report = await candidate.migrate(checkpoint, row.plan);
+          assert.equal(report.result.status, row.status, JSON.stringify(report.result));
+          if (report.result.status === "migration-matched") {
+            assert.deepEqual(report.result.migration, { fromSchema: "1.0.0", toSchema: "2.0.0", renamedFields: 1 });
+            assert.deepEqual(report.result.restored, [target, other].sort());
+          }
+          assert.equal(report.trial, undefined);
+          assert.equal(report.candidateAfter.guests, 0);
+          assert.equal(report.candidateAfter.memoryBytes, 0);
+          assert.equal(report.candidateAfter.binaryBytes, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.deepEqual(await captureSave(current.composition), checkpoint);
+          await read(current, otherSlot, 19);
+        } finally { await candidate.discard(); }
+      }
     } finally { await current.shutdown(); }
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
-import { rehearseIsolatedReplacement, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import { rehearseIsolatedReplacement, rehearseMigratedReplacement, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import type { CaptureReport } from "../foundations/save.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
 import { validateProfile } from "../foundations/profile.ts";
@@ -41,6 +41,8 @@ export type LockedReplacementCandidate = {
   rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport>;
   /** Run a bounded independent oracle on disposable old/new copies, never on the live baseline. */
   compare(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport>;
+  /** Explicit forward schema migration; no activation or behavioral qualification. */
+  migrate(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -174,7 +176,7 @@ export async function prepareLockedWasmReplacement(
     return closing;
   }
 
-  function run(checkpoint: CaptureReport, frozen?: FrozenTrial): Promise<LockedReplacementReport> {
+  function run(checkpoint: CaptureReport, frozen?: FrozenTrial, migration?: { plan: unknown }): Promise<LockedReplacementReport> {
     if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
     used = true;
     rehearsal = (async () => {
@@ -182,7 +184,9 @@ export async function prepareLockedWasmReplacement(
       let result: ReplacementRehearsal;
       let trial: ReplacementTrialReport | null = null;
       try {
-        result = await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
+        result = migration
+          ? await rehearseMigratedReplacement(current.composition, candidate.composition, moduleId, checkpoint, migration.plan)
+          : await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
         if (frozen && result.status === "checkpoint-matched") {
           // Reopen the exact old lock; no hooks or trial calls on the live parent.
           replica = await activate(owner.store, owner.selection);
@@ -210,6 +214,9 @@ export async function prepareLockedWasmReplacement(
     compare(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport> {
       const frozen = freezeTrial(plan, checkpoint);
       return run(frozen.checkpoint, frozen);
+    },
+    migrate(checkpoint: CaptureReport, plan: unknown): Promise<LockedReplacementReport> {
+      return run(checkpoint, undefined, { plan });
     },
     async discard(): Promise<void> {
       if (rehearsal) {

@@ -2,6 +2,7 @@ import { analyzeModuleImpact, type ModuleImpactReport } from "./impact.ts";
 import { backendOf, runExclusive, sessionOf, type CompositionResult, type ResolvedModule } from "./host.ts";
 import { inProcessBackend } from "./backend.ts";
 import { encodeAbiJson } from "./abi.ts";
+import { freezeMigration, migrateCheckpoint, type StateMigrationPlan, type MigrationEvidence } from "./state-migration.ts";
 import { captureSave, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
@@ -12,7 +13,8 @@ export type ReplacementReview =
 export type ReplacementRehearsal =
   | { status: "refused"; reasons: string[] }
   | { status: "discard-candidate"; reasons: string[]; notices: SaveNotice[] }
-  | { status: "checkpoint-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[] };
+  | { status: "checkpoint-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[] }
+  | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence };
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -31,12 +33,12 @@ function active(result: CompositionResult): boolean {
     result.modules.every(row => row.status === "active" && row.manifest !== undefined);
 }
 
-function contract(row: ResolvedModule): unknown {
+function contract(row: ResolvedModule, ignoreSave = false): unknown {
   // Preserve declarations, not presentation fields or the selected release number.
   return {
     moduleApi: row.manifest?.moduleApi, provides: row.provides, requires: row.requires,
     connectsTo: row.connectsTo, exposesSlots: row.exposesSlots,
-    permissions: row.permissions, save: row.save ?? null,
+    permissions: row.permissions, save: ignoreSave ? null : row.save ?? null,
   };
 }
 
@@ -67,6 +69,7 @@ type RehearsalRoute = "trusted" | "locked-wasm";
 
 function reviewOnRoute(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, route: RehearsalRoute,
+  migration?: StateMigrationPlan,
 ): ReplacementReview {
   const reasons: string[] = [];
   if (!active(current) || !active(candidate)) return { ok: false, reasons: ["replacement.inactive"] };
@@ -96,10 +99,15 @@ function reviewOnRoute(
   const old = before.get(moduleId);
   const next = after.get(moduleId);
   if (!old || !next || old.version === next.version) return { ok: false, reasons: ["replacement.release"] };
+  if (migration && (route !== "locked-wasm" || old.save?.version !== migration.fromSchema ||
+      next.save?.version !== migration.toSchema)) {
+    return { ok: false, reasons: ["replacement.migration-schema"] };
+  }
   for (const [id, row] of before) {
     const replacement = after.get(id)!;
     if (id !== moduleId && row.version !== replacement.version) reasons.push("replacement.other-release:" + id);
-    if (canonical(contract(row)) !== canonical(contract(replacement))) reasons.push("replacement.contract:" + id);
+    const migrated = migration !== undefined && id === moduleId;
+    if (canonical(contract(row, migrated)) !== canonical(contract(replacement, migrated))) reasons.push("replacement.contract:" + id);
   }
   if (graph(current) !== graph(candidate)) reasons.push("replacement.graph");
   if (reasons.length) return { ok: false, reasons: reasons.sort(cmp) };
@@ -149,15 +157,26 @@ export function rehearseIsolatedReplacement(
   return rehearseOnRoute(current, candidate, moduleId, checkpoint, "locked-wasm");
 }
 
+/** Internal exact-lock route; only the explicit target save schema may differ. */
+export function rehearseMigratedReplacement(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string, checkpoint: CaptureReport, plan: unknown,
+): Promise<ReplacementRehearsal> {
+  let migration: StateMigrationPlan;
+  try { migration = freezeMigration(plan); }
+  catch { return Promise.resolve({ status: "refused", reasons: ["replacement.migration-plan"] }); }
+  return rehearseOnRoute(current, candidate, moduleId, checkpoint, "locked-wasm", migration);
+}
+
 async function rehearseOnRoute(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, checkpoint: CaptureReport,
   route: RehearsalRoute,
+  migration?: StateMigrationPlan,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
     return refuse("replacement.reentrant");
   }
-  const review = reviewOnRoute(current, candidate, moduleId, route);
+  const review = reviewOnRoute(current, candidate, moduleId, route, migration);
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   if (!checkpoint.ok || checkpoint.notices.length !== 0) return refuse("replacement.checkpoint");
   // Copy before queuing so later caller mutations do not alter this rehearsal.
@@ -169,18 +188,25 @@ async function rehearseOnRoute(
     if (!document || document.foundationsApi !== current.foundationsApi || document.fingerprint !== current.fingerprint ||
         document.profileName !== current.profileName || !complete(current, document)) return refuse("replacement.checkpoint");
   } catch { return refuse("replacement.checkpoint"); }
-  const expectedState = state(document);
+  let transferred = document;
+  if (migration) {
+    try { transferred = migrateCheckpoint(document, moduleId, migration); }
+    catch { return refuse("replacement.migration-transform"); }
+  }
+  if (!complete(candidate, transferred)) return refuse("replacement.migration-completeness");
+  const expectedState = state(transferred);
   return runExclusive(candidate, async (): Promise<ReplacementRehearsal> => {
-    const checked = reviewOnRoute(current, candidate, moduleId, route);
+    const checked = reviewOnRoute(current, candidate, moduleId, route, migration);
     if (!checked.ok) return { status: "refused", reasons: checked.reasons };
     if (canonical(checked) !== canonical(review) || !complete(current, document) ||
-        document.fingerprint !== current.fingerprint || document.profileName !== current.profileName) {
+        document.fingerprint !== current.fingerprint || document.profileName !== current.profileName ||
+        !complete(candidate, transferred)) {
       return refuse("replacement.changed");
     }
     const notices: SaveNotice[] = [];
     const discard = (reason: string): ReplacementRehearsal => ({ status: "discard-candidate", reasons: [reason], notices });
     try {
-      const restored = await restoreSave(candidate, document);
+      const restored = await restoreSave(candidate, transferred);
       notices.push(...restored.notices);
       if (!restored.ok || canonical([...restored.applied].sort(cmp)) !== canonical(sliceIds(candidate)) ||
           restored.notices.some(item => item.code !== "save.profile" && item.code !== "save.fingerprint")) {
@@ -191,7 +217,10 @@ async function rehearseOnRoute(
       if (!captured.ok || captured.notices.length || !complete(candidate, captured.document) ||
           state(captured.document) !== expectedState) return discard("replacement.state-mismatch");
       if (!active(current) || !active(candidate)) return discard("replacement.inactive");
-      return { status: "checkpoint-matched", review, restored: [...restored.applied].sort(cmp), notices };
+      const common = { review, restored: [...restored.applied].sort(cmp), notices };
+      return migration ? { status: "migration-matched", ...common, migration: {
+        fromSchema: migration.fromSchema, toSchema: migration.toSchema, renamedFields: migration.renames.length,
+      } } : { status: "checkpoint-matched", ...common };
     } catch {
       return discard("replacement.hook-error");
     }

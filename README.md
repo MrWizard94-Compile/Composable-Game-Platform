@@ -8,7 +8,7 @@ This repository is separate from STRATA. Existing CGP interfaces, package identi
 
 ## Module replacement research
 
-The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. R1 passed 365 canonical tests. [R2 exact-lock isolated rehearsal](docs/adr/0023-exact-lock-isolated-replacement.md) is a staging candidate using verified Wasm package activations and bounded resources. [R3 matched service trials](docs/adr/0024-matched-service-behavior-trial.md) extend the candidate handle with independent expected outputs, final-state verification and paired latency samples. None of these stages authorizes live replacement or production cutover.
+The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. R1 passed 365 canonical tests. [R2 exact-lock isolated rehearsal](docs/adr/0023-exact-lock-isolated-replacement.md) is a staging candidate using verified Wasm package activations and bounded resources. [R3 matched service trials](docs/adr/0024-matched-service-behavior-trial.md) extend the candidate handle with independent expected outputs, final-state verification and paired latency samples. [R4 versioned state migration](docs/adr/0025-explicit-versioned-state-migration.md) is a candidate for explicit lossless field renames across a selected module's save-schema versions. None of these stages authorizes live replacement or production cutover.
 
 ## CGP browser console
 

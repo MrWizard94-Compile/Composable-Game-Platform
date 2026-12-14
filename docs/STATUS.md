@@ -1,12 +1,14 @@
 # Status
 
-**Product direction:** Composable Modularized Software Platform (CMSP), formerly CGP. Existing identifiers remain compatible. [ADR 0021](adr/0021-cmsp-identity-and-module-impact.md) records the scoped name migration and candidate declared module impact analysis; full integration acceptance is pending.
+**Product direction:** Composable Modularized Software Platform (CMSP), formerly CGP. Existing identifiers remain compatible. [ADR 0021](adr/0021-cmsp-identity-and-module-impact.md) records the scoped name migration and declared module impact analysis.
 
-**Replacement milestone (candidate):** [ADR 0022](adr/0022-qualified-replacement-rehearsal.md) adds strict release-contract review and a side-by-side checkpoint rehearsal for trusted compositions. It does not switch the active runtime; integration checks are pending.
+**R1 integrated:** [ADR 0022](adr/0022-qualified-replacement-rehearsal.md) adds strict release-contract review and a side-by-side checkpoint rehearsal for trusted compositions. It does not switch the active runtime.
 
-**R2 candidate:** [ADR 0023](adr/0023-exact-lock-isolated-replacement.md) extends replacement rehearsal to exact local Wasm locks under a fixed closed policy; candidate retirement and lease checks precede reporting. CI pending.
+**R2 integrated:** [ADR 0023](adr/0023-exact-lock-isolated-replacement.md) extends replacement rehearsal to exact local Wasm locks under a fixed closed policy; candidate retirement and lease checks precede reporting.
 
-**R3 candidate:** [ADR 0024](adr/0024-matched-service-behavior-trial.md) adds bounded independent service-output and final-state oracle comparisons on private exact-lock replicas, with descriptive timing and verified retirement. CI pending.
+**R3 integrated:** [ADR 0024](adr/0024-matched-service-behavior-trial.md) adds bounded independent service-output and final-state oracle comparisons on private exact-lock replicas, with descriptive timing and verified retirement.
+
+**R4 candidate:** [ADR 0025](adr/0025-explicit-versioned-state-migration.md) adds explicit, lossless version-bound state migration rehearsal. It preserves the strict same-schema route. CI pending.
 
 Milestone 1 through an isolated WebAssembly guest. Working, not a game.
 
