@@ -1298,3 +1298,67 @@ test("permanent stateful cutover owns evolving state and preserves verified pref
     }
   } finally { removeOwnedTree(root); }
 });
+
+test("failed stateful replacement reattaches from exact persisted prefix without restarting original", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-live-recovery-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const original = await selection("1.0.0");
+    const next = await selection("1.4.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const composition = current.composition;
+    const source = backendOf(composition) as WasmBackend;
+    try {
+      const initial = await captureSave(composition);
+      assert.equal((await restoreSave(composition, { ...initial.document,
+        slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+      })).ok, true);
+      const fence = beginScopedMaintenance(composition, [target]);
+      const before = await captureScopedCheckpoint(composition, fence);
+      if (before.status !== "captured") assert.fail(JSON.stringify(before));
+      const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+      try {
+        const row = (n: number, expected = n) => ({ input: { request: n }, expected: { count: expected }, expectedTargetPayload: { count: n } });
+        const opened = await candidate.cutoverStateful(fence, { slotId: slot, cases: [row(1)] },
+          { slotId: slot, cases: [row(1), row(2, 9)] }, before.checkpoint);
+        if (opened.status !== "cutover") assert.fail(JSON.stringify(opened));
+        const continuation = { slotId: slot, cases: [row(2), row(3)] };
+        await assert.rejects(opened.lease.recover(0, continuation), /continuation refused/);
+        assert.equal((await callService(composition, slot, { request: 1 })).ok, true);
+        assert.equal((await callService(composition, slot, { request: 2 })).ok, false);
+        assert.equal(opened.lease.checkpoint().sequence, 1);
+        assert.equal(readdirSync(leases).length, 1);
+        const originalGuests = source.resourceUsage().guests;
+        await assert.rejects(opened.lease.recover(0, continuation), /continuation refused/);
+        const recovery = opened.lease.recover(1, continuation);
+        await assert.rejects(opened.lease.recover(1, continuation), /continuation refused/);
+        const recovered = await recovery;
+        assert.equal(recovered.journalId, opened.lease.journalId);
+        assert.equal(recovered.checkpoint().sequence, 1);
+        assert.deepEqual(recovered.checkpoint().target.payload, { count: 1 });
+        assert.equal(readdirSync(leases).length, 2);
+        assert.equal((await callService(composition, slot, { request: 1 })).reason, "replacement.route-input");
+        const second = callService(composition, slot, { request: 2 });
+        assert.equal((await callService(composition, slot, { request: 2 })).reason, "replacement.route-busy");
+        const result = await second;
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.deepEqual(result.output, { count: 2 });
+        assert.deepEqual(result.routedRelease, recovered.checkpoint().release);
+        assert.deepEqual((await callService(composition, slot, { request: 3 })).output, { count: 3 });
+        assert.equal(recovered.checkpoint().sequence, 3);
+        assert.equal((await callService(composition, slot, { request: 3 })).reason, "replacement.route-exhausted");
+        assert.equal(source.resourceUsage().guests, originalGuests);
+        assert.equal(composition.trace.filter(row => row === target + ":shutdown").length, 1);
+        assert.equal(fence.resume(), false);
+        await read(current, otherSlot, 19);
+        await current.shutdown();
+        assert.equal((await recovered.release()).candidateAfter.guests, 0);
+        assert.deepEqual(readdirSync(leases), []);
+        assert.deepEqual((await verifyCutoverRecovery(store, next.profile, next.lock, recovered.journalId, 3)).checkpoint, recovered.checkpoint());
+        await assert.rejects(opened.lease.recover(1, continuation), /continuation refused/);
+      } finally { await candidate.discard(); }
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});

@@ -1,6 +1,6 @@
 # ADR 0039 — Cutover checkpoint persistence and offline recovery
 
-Status: candidate; fresh CI required. Integrated base `c08aa8538dbe7a45c54f6c0c1c7f2ef40bea468c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging push workflows passed on `aad4bc7d6952948561acfc6ad384539deca9aa8b`; fresh main checks initiated. Integrated base `c08aa8538dbe7a45c54f6c0c1c7f2ef40bea468c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 Each successful permanent stateful cutover creates a unique bounded journal in the trusted local store after confirmed original retirement, writes sequence zero, and appends the complete independently verified candidate declared-state document plus exact release set and target receipt before acknowledging each subsequent successful output. The append uses exclusive file creation, SHA-256 chain, file fsync and directory fsync where supported (not portable on Windows). A write error closes the route with no acknowledged output. A torn or unexpected entry refuses recovery rather than silently falling back. Records are retained intentionally; no automated deletion or package pin is implied. This is local filesystem persistence, not a guarantee of power-loss durability on every filesystem or exactly-once external delivery.
 

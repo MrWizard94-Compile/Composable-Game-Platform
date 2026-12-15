@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { backendOf, captureSave, restoreSave, type ExecutionPolicy } from "../foundations/index.ts";
+import { backendOf, callService, captureSave, restoreSave, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type RetainedStatefulObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport, type SaveSlice, type SaveDocument } from "../foundations/save.ts";
 import { attachScopedShutdown, confirmedScopedRetirement, installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import { encodeAbiJson } from "../foundations/abi.ts";
-import { retireScopedModule } from "../foundations/host.ts";
+import { retireScopedModule, runExclusive } from "../foundations/host.ts";
 import type { ServiceReport } from "../foundations/dispatch.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
 import { validateProfile } from "../foundations/profile.ts";
@@ -81,10 +81,13 @@ export type PermanentStatefulCheckpoint = {
   release: { version: string; artifactDigest: string };
   target: SaveSlice;
 };
+export type RecoveredStatefulLease = Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[];
+  journalId: string; totalRequests: number; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease> }>;
 export type PermanentStatefulOpen =
   | { status: "cutover"; qualification: Extract<ReplacementRehearsal, { status: "stateful-handoff-matched" }>;
       lease: Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[];
-        totalRequests: number; journalId: string; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease> }> }
+        totalRequests: number; journalId: string; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease>;
+        recover(expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> }> }
   | Extract<PermanentServiceOpen, { status: "not-cutover" }>;
 
 export type LockedReplacementCandidate = {
@@ -163,6 +166,27 @@ async function activate(store: string, selection: ReturnType<typeof exactSelecti
 /** Offline, disposable recovery proof. No route publication, state mutation
  * of a live source, or automatic continuation after process restart. The caller
  * supplies the expected latest sequence from an independent receipt. */
+function canonicalRecovery(value: unknown): string {
+  return JSON.stringify(value, (_key, row: unknown) =>
+    row && typeof row === "object" && !Array.isArray(row)
+      ? Object.fromEntries(Object.keys(row).sort().map(key => [key, (row as Record<string, unknown>)[key]])) : row);
+}
+async function restoreRecoveryDocument(activation: ProjectActivation, document: SaveDocument): Promise<string[]> {
+  const initial = await captureSave(activation.composition);
+  const schema = (doc: SaveDocument) => JSON.stringify(doc.slices.map(({ moduleId, version }) => ({ moduleId, version })));
+  if (!initial.ok || initial.notices.length || initial.document.fingerprint !== document.fingerprint ||
+      initial.document.profileName !== document.profileName || initial.document.foundationsApi !== document.foundationsApi ||
+      schema(initial.document) !== schema(document)) throw Error("Recovery composition or state schema differs.");
+  const applied = await restoreSave(activation.composition, document);
+  const after = await captureSave(activation.composition);
+  if (!applied.ok || applied.notices.length || !after.ok || after.notices.length ||
+      canonicalRecovery(after.document) !== canonicalRecovery(document) ||
+      canonicalRecovery([...applied.applied].sort()) !== canonicalRecovery(document.slices.map(row => row.moduleId).sort())) {
+    throw Error("Recovery import or complete state verification failed.");
+  }
+  return [...applied.applied].sort();
+}
+
 export async function verifyCutoverRecovery(storeDirectory: string, profile: unknown, lock: unknown,
   journalId: string, expectedSequence: number): Promise<{ checkpoint: PermanentStatefulCheckpoint; restored: string[] }> {
   const store = resolve(storeDirectory);
@@ -180,26 +204,137 @@ export async function verifyCutoverRecovery(storeDirectory: string, profile: unk
   const activation = await activate(store, selection);
   const retire = retirement(store, activation, backend(activation));
   try {
-    const initial = await captureSave(activation.composition);
-    const document = record.document;
-    const schema = (doc: SaveDocument) => JSON.stringify(doc.slices.map(({ moduleId, version }) => ({ moduleId, version })));
-    if (!initial.ok || initial.notices.length || initial.document.fingerprint !== document.fingerprint ||
-        initial.document.profileName !== document.profileName || initial.document.foundationsApi !== document.foundationsApi ||
-        schema(initial.document) !== schema(document)) throw Error("Recovery composition or state schema differs.");
-    const applied = await restoreSave(activation.composition, document);
-    const after = await captureSave(activation.composition);
-    // Save payloads are normalized by captureSave; compare canonical JSON
-    // (object key order is not part of declared state).
-    const canonical = (value: unknown) => JSON.stringify(value, (_key, row: unknown) =>
-      row && typeof row === "object" && !Array.isArray(row)
-        ? Object.fromEntries(Object.keys(row).sort().map(key => [key, (row as Record<string, unknown>)[key]])) : row);
-    if (!applied.ok || applied.notices.length || !after.ok || after.notices.length ||
-        canonical(after.document) !== canonical(document) ||
-        canonical([...applied.applied].sort()) !== canonical(document.slices.map(row => row.moduleId).sort())) {
-      throw Error("Recovery import or complete state verification failed.");
-    }
-    return { checkpoint: record.checkpoint, restored: [...applied.applied].sort() };
+    const restored = await restoreRecoveryDocument(activation, record.document);
+    return { checkpoint: record.checkpoint, restored };
   } finally { await retire(); }
+}
+
+/** One explicit reattachment on the same live terminal source. The original
+ * lease is the sole caller; no journal-only route authority or automatic retry. */
+async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
+  maintenance: ScopedMaintenance, moduleId: string, selection: ReturnType<typeof exactSelection>,
+  journal: ReturnType<typeof createCutoverJournal>, initial: CutoverJournalRecord,
+  plan: StatefulHandoffPlan): Promise<RecoveredStatefulLease> {
+  const pin = pinScopedMaintenance(current.composition, maintenance, moduleId);
+  if (!pin) throw Error("Recovery terminal authority refused.");
+  const confirmed = () => confirmedScopedRetirement(current.composition, maintenance, pin, moduleId);
+  let activation: ProjectActivation | undefined;
+  let retire: (() => Promise<void>) | undefined;
+  let selected: WasmBackend | undefined;
+  let removeRoute: (() => void) | undefined;
+  let detach: (() => void) | undefined;
+  let call: Promise<ServiceReport> | undefined;
+  let closing: Promise<RetainedServiceRelease> | undefined;
+  let closed: RetainedServiceRelease | undefined;
+  let stopped = false;
+  let checking = false;
+  let last = initial;
+  let opening: Promise<RecoveredStatefulLease> | undefined;
+  function close(): Promise<RetainedServiceRelease> {
+    if (closed) return Promise.resolve(closed);
+    if (closing) return closing;
+    stopped = true;
+    removeRoute?.();
+    removeRoute = undefined;
+    closing = (async () => {
+      await retire?.();
+      pin!.release();
+      detach?.();
+      owner.pending = false;
+      if (!selected) throw Error("Recovery activation was not acquired.");
+      closed = { candidateAfter: selected.resourceUsage(), candidateLeaseReleased: true };
+      return closed;
+    })().finally(() => { closing = undefined; });
+    return closing;
+  }
+  async function release() {
+    stopped = true;
+    if (call) { try { await call; } catch { /* cleanup only */ } }
+    return close();
+  }
+  owner.pending = true;
+  detach = attachScopedShutdown(current.composition, maintenance, pin, async () => {
+    stopped = true;
+    try { await opening; } catch { /* still clean up */ }
+    if (activation) await release();
+  }, moduleId);
+  if (!detach) { pin.release(); owner.pending = false; throw Error("Recovery shutdown ownership refused."); }
+  opening = (async () => {
+    let keep = false;
+    try {
+      activation = await activate(owner.store, selection);
+      selected = backend(activation);
+      retire = retirement(owner.store, activation, selected);
+      const composition = activation.composition;
+      await restoreRecoveryDocument(activation, initial.document);
+      if (!confirmed() || stopped) throw Error("Recovery authority changed.");
+      const slot = composition.slots.find(row => row.slotId === plan.slotId);
+      const providers = composition.contributions.filter(row => row.slotId === plan.slotId);
+      if (slot?.kind !== "service" || slot.status !== "ok" || slot.mutates !== true ||
+          providers.length !== 1 || providers[0]?.moduleId !== moduleId) throw Error("Recovery route differs.");
+      const contributionId = providers[0]!.id;
+      const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
+      const checkpoint = () => JSON.parse(JSON.stringify(last.checkpoint)) as PermanentStatefulCheckpoint;
+      const journalMatches = () => canonicalRecovery(readCutoverJournal(owner.store, journal.id, last.sequence)) === canonicalRecovery(last);
+      if (!journalMatches()) throw Error("Recovery journal changed.");
+      removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
+        (input): Promise<ServiceReport> => {
+          if (checking || call) return Promise.resolve(refuse("replacement.route-busy"));
+          if (stopped || !confirmed()) return Promise.resolve(refuse("replacement.route-closed"));
+          const row = plan.cases[last.sequence - initial.sequence];
+          if (!row) return Promise.resolve(refuse("replacement.route-exhausted"));
+          checking = true;
+          let encoded: ReturnType<typeof encodeAbiJson>;
+          try { encoded = encodeAbiJson(input); } finally { checking = false; }
+          if (!encoded.ok || encoded.json !== JSON.stringify(row.input)) return Promise.resolve(refuse("replacement.route-input"));
+          if (stopped || !confirmed()) return Promise.resolve(refuse("replacement.route-closed"));
+          const pending = Promise.resolve().then(async (): Promise<ServiceReport> => {
+            try {
+              const reply = await runExclusive(composition, async (): Promise<ServiceReport> => {
+                if (!confirmed() || !journalMatches()) return refuse("replacement.recovery-authority");
+                const before = await captureSave(composition);
+                if (!before.ok || before.notices.length || canonicalRecovery(before.document) !== canonicalRecovery(last.document)) {
+                  return refuse("replacement.stateful-state");
+                }
+                const observed = await callService(composition, plan.slotId, JSON.parse(JSON.stringify(row.input)));
+                const output = observed.ok ? encodeAbiJson(observed.output) : undefined;
+                if (!observed.ok || observed.moduleId !== moduleId || observed.contributionId !== contributionId ||
+                    !output?.ok || Buffer.byteLength(output.json) > 256 * 1024 ||
+                    canonicalRecovery(JSON.parse(output.json)) !== canonicalRecovery(row.expected)) return refuse("replacement.stateful-output");
+                const target = { ...last.checkpoint.target, payload: row.expectedTargetPayload };
+                const document = { ...last.document, slices: last.document.slices.map(slice => slice.moduleId === moduleId ? target : slice) };
+                const after = await captureSave(composition);
+                const encodedState = encodeAbiJson(after.document);
+                if (!after.ok || after.notices.length || !encodedState.ok || Buffer.byteLength(encodedState.json) > 256 * 1024 ||
+                    canonicalRecovery(after.document) !== canonicalRecovery(document) || !confirmed() || !journalMatches()) {
+                  return refuse("replacement.stateful-state");
+                }
+                const next: CutoverJournalRecord = { ...last, sequence: last.sequence + 1, document,
+                  checkpoint: { ...last.checkpoint, sequence: last.sequence + 1, target } };
+                journal.append(next);
+                last = next;
+                return { ok: true, slotId: plan.slotId, moduleId, contributionId,
+                  output: JSON.parse(output.json) as unknown, routedRelease: { ...last.checkpoint.release } };
+              }, "service");
+              if (!reply.ok) await close();
+              return reply;
+            } catch (error) { await close(); throw error; }
+          }).finally(() => { call = undefined; });
+          call = pending;
+          return pending;
+        }, true, moduleId);
+      if (!removeRoute) throw Error("Recovery route publication refused.");
+      keep = true;
+      return Object.freeze({ slotId: plan.slotId, modules: activation.modules,
+        journalId: journal.id, totalRequests: plan.cases.length, checkpoint, release });
+    } finally {
+      if (!keep) {
+        if (activation) await close();
+        else { pin.release(); detach?.(); owner.pending = false; }
+      }
+    }
+  })();
+  return opening;
 }
 
 /**
@@ -603,8 +738,27 @@ export async function prepareLockedWasmReplacement(
                 if (retired.status !== "retired") reasons = [retired.reason];
                 else if (confirmed() && !stopRetained) {
                   const journal = createCutoverJournal(owner.store);
-                  journal.append({ sequence: 0, modules: candidate.modules, slotId: plan.slotId,
-                    checkpoint: last, document: holder.initial });
+                  let record: CutoverJournalRecord = { sequence: 0, modules: candidate.modules, slotId: plan.slotId,
+                    checkpoint: last, document: holder.initial };
+                  journal.append(record);
+                  let recoverable = false;
+                  let recoveryUsed = false;
+                  const recover = async (expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> => {
+                    const continuation = freezeStatefulHandoff(requests);
+                    if (!recoverable || recoveryUsed || !closed || owner.pending || !live(current) ||
+                        expectedSequence !== last.sequence || continuation.slotId !== plan.slotId ||
+                        expectedSequence + continuation.cases.length > 16) throw Error("Recovery continuation refused.");
+                    const persisted = readCutoverJournal(owner.store, journal.id, expectedSequence);
+                    if (canonicalRecovery(persisted) !== canonicalRecovery(record)) throw Error("Recovery journal differs from acknowledged state.");
+                    let previous = canonicalRecovery(last.target.payload);
+                    for (const row of continuation.cases) {
+                      const next = canonicalRecovery(row.expectedTargetPayload);
+                      if (next === previous) throw Error("Recovery continuation requires state changes.");
+                      previous = next;
+                    }
+                    recoveryUsed = true;
+                    return recoverStatefulRoute(current, owner, maintenance, moduleId, selection, journal, persisted, continuation);
+                  };
                   const observe = holder.observe;
                   const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
                   let checkingInput = false;
@@ -627,14 +781,18 @@ export async function prepareLockedWasmReplacement(
                             // Publish the verified checkpoint before returning
                             // output. No writes to the retired executable.
                             const next = { ...last, sequence: last.sequence + 1, target: observed.target };
-                            journal.append({ sequence: next.sequence, modules: candidate.modules, slotId: plan.slotId,
-                              checkpoint: next, document: observed.document });
+                            const persisted: CutoverJournalRecord = { sequence: next.sequence, modules: candidate.modules, slotId: plan.slotId,
+                              checkpoint: next, document: observed.document };
+                            journal.append(persisted);
+                            record = persisted;
                             last = next;
                             return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
                               output: observed.output, routedRelease: { ...last.release } };
                           }
+                          const canRecover = !observed.ok && confirmed() && !stopRetained;
                           stopRetained = true;
                           await close();
+                          recoverable = canRecover;
                           return refuse(observed.ok ? "replacement.cutover-authority" : observed.reason);
                         } catch (error) {
                           stopRetained = true;
@@ -649,7 +807,7 @@ export async function prepareLockedWasmReplacement(
                     keep = true;
                     return { status: "cutover", qualification: trial, lease: Object.freeze({
                       slotId: plan.slotId, modules: candidate.modules, totalRequests: plan.cases.length,
-                      journalId: journal.id, checkpoint, release: releasePermanent,
+                      journalId: journal.id, checkpoint, recover, release: releasePermanent,
                     }) };
                   }
                 }

@@ -119,12 +119,13 @@ const handles = new WeakMap<ScopedMaintenance, { result: CompositionResult; fenc
 /** Private continuation authority for a drained fence. Never exported by index.ts. */
 export type ScopedMaintenancePin = Readonly<{ valid(): boolean; release(): void }>;
 
-export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMaintenance): ScopedMaintenancePin | undefined {
+export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMaintenance, retiredModule?: string): ScopedMaintenancePin | undefined {
   const state = ledgers.get(result);
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.pin || owned.fence.capturing || owned.fence.unresolved || owned.fence.terminal || !owned.fence.matchesGraph() ||
+      owned.fence.pin || owned.fence.capturing || owned.fence.unresolved || owned.fence.retiring ||
+      (retiredModule === undefined ? !!owned.fence.terminal : !owned.fence.terminal || owned.fence.retiredModule !== retiredModule || !!owned.fence.route || !!owned.fence.shutdownCleanup) || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const pin: ScopedMaintenancePin = Object.freeze({
@@ -205,10 +206,11 @@ export function confirmedScopedRetirement(result: CompositionResult, handle: Sco
 
 /** Bind retained candidate cleanup to the actual source's shutdown. */
 export function attachScopedShutdown(result: CompositionResult, handle: ScopedMaintenance,
-  pin: ScopedMaintenancePin, cleanup: () => Promise<void>): (() => void) | undefined {
+  pin: ScopedMaintenancePin, cleanup: () => Promise<void>, retiredModule?: string): (() => void) | undefined {
   const owned = handles.get(handle);
   if (!owned || owned.result !== result || ledgers.get(result)?.fence !== owned.fence ||
-      owned.fence.pin !== pin || !pin.valid() || owned.fence.shutdownCleanup || owned.fence.terminal) return undefined;
+      owned.fence.pin !== pin || !pin.valid() || owned.fence.shutdownCleanup || owned.fence.retiring ||
+      (retiredModule === undefined ? !!owned.fence.terminal : !owned.fence.terminal || owned.fence.retiredModule !== retiredModule)) return undefined;
   const fence = owned.fence;
   fence.shutdownCleanup = cleanup;
   return () => { if (fence.shutdownCleanup === cleanup) delete fence.shutdownCleanup; };

@@ -1,0 +1,9 @@
+# ADR 0040 — Explicit terminal route recovery
+
+Status: candidate; fresh CI required. Integrated base `aad4bc7d6952948561acfc6ad384539deca9aa8b`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+
+The original permanent stateful lease may explicitly recover once after a failed verified transition and confirmed cleanup, using the independently supplied latest sequence and a new frozen continuation oracle. It must still own the live terminal source and authentic original maintenance handle. Match the complete persisted record to the in-memory acknowledged record; refuse stale, corrupted, active, concurrent or already-used recovery. Re-pin only a confirmed terminal retirement with no live route or cleanup owner. Acquire a new exact-lock activation, restore and recapture all declared state, verify the unique mutating route, and register source-owned shutdown cleanup before publishing. The retired original worker is never restarted.
+
+The recovered lease is a separate owner; the earlier lease retains its historical receipt. Continue the same hash-linked journal and absolute sequence with bounded total 16 transitions; verify prior state, independent output/state oracle, all other slices, authority and journal before acknowledgement. Failure closes the route and retires the recovered activation. Source shutdown drains and closes it. No automatic retry, arbitrary journal-to-live authority, repeated recovery, crash restart, unbounded workloads, or unified source saves. Explicit release of the recovered lease owns its cleanup; the original candidate's discard only cleans the original activation.
+
+Regression: real Wasm failed second transition, stale/concurrent recovery refusal, exact restored prefix, verified continued requests, same journal and release identity, independent source continuity, no original restart, source-owned cleanup and final offline recovery proof.

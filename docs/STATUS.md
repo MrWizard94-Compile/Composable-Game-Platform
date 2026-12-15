@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R15 checkpoint journal and offline recovery candidate:** [ADR 0039](adr/0039-cutover-checkpoint-recovery.md) persists verified complete candidate declared state before success, validates an append-only hash chain against an expected latest sequence and exact lock, and verifies fresh isolated restoration. No automatic live-route reattachment.
+**R16 operational recovery candidate:** [ADR 0040](adr/0040-terminal-route-recovery.md) permits one explicit reattachment from the verified journal on the original live terminal source, with fresh exact-lock activation, complete state verification and continued journal sequence. No automatic process restart or arbitrary route authority.
+
+**R15 checkpoint journal and offline recovery integrated (staging CI passed):** [ADR 0039](adr/0039-cutover-checkpoint-recovery.md) persists verified complete candidate declared state before success, validates an append-only hash chain against an expected latest sequence and exact lock, and verifies fresh isolated restoration. No automatic live-route reattachment.
 
 **R14 permanent stateful cutover integrated (CI passed):** [ADR 0038](adr/0038-permanent-stateful-cutover.md) qualifies a disposable exact-lock replica, transfers and retains a separate candidate, retires the original and verifies each finite stateful request against an independent oracle. Lease exposes the last verified in-memory target checkpoint even after failure or release. Not crash-durable or general stateful recovery.
 
