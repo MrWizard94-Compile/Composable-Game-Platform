@@ -58,8 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep the full Apple Silicon browser suite on a separate OS image.
-        os: [windows-latest, macos-15]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -93,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -110,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -273,7 +272,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "CGP unsigned development build ${GITHUB_SHA}" \
-            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. Publication waited until the foundations jobs, including macOS desktop verification, and the WIT prototype workflow succeeded for this commit. The portable smoke and the NSIS install, launch, and uninstall records in this release reported ok true. CI installation is not a physical machine." \
+            --notes "Unsigned development build from ${GITHUB_SHA}. This is not a signed release and not Human Director acceptance. Resource editing is not code signing. See NOTICES.txt, INSTALL.txt, and SHA256SUMS. Publication waited until the required Windows and Linux foundations jobs and the WIT prototype workflow succeeded for this commit. macOS is best-effort and is not qualified by this release. The portable smoke and the NSIS install, launch, and uninstall records in this release reported ok true. CI installation is not a physical machine." \
             dist/desktop-pack/CGP-portable.exe \
             dist/desktop-pack/CGP-setup.exe \
             dist/desktop-pack/SHA256SUMS \

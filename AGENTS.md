@@ -16,6 +16,8 @@ Execute the SOP for every invocation and retain its scaled stage/evidence
 record. Project-specific procedures specialize the workflow; they do not
 silently replace it or exempt a task from its completion gates.
 
+**Project platform policy:** Windows and Linux mandatory; macOS best-effort/unqualified. See `docs/adr/0028-platform-qualification-scope.md` and `GATE-CHANGES.json`. This is a Director-approved project scope decision, not a constitutional amendment.
+
 Repository: https://github.com/MrWizard94-Compile/Composable-Game-Platform
 
 Authoritative branch: `main`. Optional integration branch: `staging` only.

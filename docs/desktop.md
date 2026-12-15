@@ -4,6 +4,8 @@ The desktop shell is an Electron window around the existing studio. It is not a 
 
 Version 0.5.0 of the repository is the first shell that opens that window. It does not mean Goal 005 is done.
 
+Current qualification requires Windows and Linux. macOS is best-effort, unqualified compatibility per [ADR 0028](adr/0028-platform-qualification-scope.md). Historical macOS results below are retained for diagnosis, not release conditions. The shared window exercise and platform safety refusals remain unchanged.
+
 ## What the window does
 
 - Opens one native window titled `CGP · Composable Game Platform`.

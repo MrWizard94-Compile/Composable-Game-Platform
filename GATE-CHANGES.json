@@ -1,0 +1,13 @@
+{
+  "changes": [
+    {
+      "path": ".github/workflows/foundations.yml",
+      "kinds": [
+        "gate-line-removed"
+      ],
+      "reason": "Human Director explicitly approved best-effort unqualified macOS compatibility ('Make it so.' after platform proposal). Remove only macOS 15 studio browser, macOS 26 activation and macOS 26 desktop matrix entries and obsolete comment; revise release-note platform statement. Windows/Linux jobs and commands, fail-closed release dependencies and same-SHA checks retained. No native macOS claim.",
+      "evidence": "Exact prior head e5873fdd52f9f96ad22e0010ce46e0c5f1ec3970 Foundations run 49462367984: Linux canonical 390/390 and focused 32/32; all Windows/Linux jobs successful, macOS 26 activation/desktop successful, macOS 15 studio cancelled before steps. Aether 49462368017 and WIT 49462368051 succeeded. New exact-head Windows/Linux evidence required. No independent current macOS studio evidence; platform deferred, not passed.",
+      "approved_by": "Human Director — explicit platform scope approval in conversation"
+    }
+  ]
+}
