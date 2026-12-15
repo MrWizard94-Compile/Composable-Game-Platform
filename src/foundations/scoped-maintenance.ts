@@ -5,7 +5,7 @@ import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
 type ScopedServiceRoute = { slotId: string; invoke(input: unknown): Promise<ServiceReport> };
-type Fence = { retiring?: true; terminal?: true; route?: ScopedServiceRoute; slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
+type Fence = { retiring?: true; terminal?: true; retiredModule?: string; shutdownCleanup?: () => Promise<void>; route?: ScopedServiceRoute; slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -144,13 +144,14 @@ export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMa
  * No general dispatch bypass, graph mutation, or public installation API. */
 export function installScopedServiceRoute(
   result: CompositionResult, handle: ScopedMaintenance, pin: ScopedMaintenancePin,
-  slotId: string, invoke: ScopedServiceRoute["invoke"], mutates = false,
+  slotId: string, invoke: ScopedServiceRoute["invoke"], mutates = false, retiredModule?: string,
 ): (() => void) | undefined {
   const state = ledgers.get(result);
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       owned.fence.pin !== pin || owned.fence.capturing || owned.fence.unresolved ||
-      owned.fence.route || !pin.valid() || !owned.fence.slots.has(slotId) ||
+      owned.fence.route || owned.fence.retiring || !pin.valid() || !owned.fence.slots.has(slotId) ||
+      (owned.fence.terminal ? !retiredModule || owned.fence.retiredModule !== retiredModule || !owned.fence.shutdownCleanup : retiredModule !== undefined) ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const slot = result.slots.find(row => row.slotId === slotId);
   if (slot?.kind !== "service" || slot.status !== "ok" || slot.mutates !== mutates) return undefined;
@@ -164,7 +165,7 @@ export function installScopedServiceRoute(
  * An invalid witness still leaves the original slot fenced. */
 export function scopedServiceRoute(result: CompositionResult, slotId: string): ScopedServiceRoute | undefined {
   const fence = ledgers.get(result)?.fence;
-  if (!fence || fence.route?.slotId !== slotId || fence.unresolved || !fence.pin?.valid() ||
+  if (!fence || fence.route?.slotId !== slotId || fence.retiring || fence.unresolved || !fence.pin?.valid() ||
       inLane(result) || inSaveZone(result) || inDirectMutation(result)) return undefined;
   return fence.route;
 }
@@ -173,12 +174,12 @@ export function scopedServiceRoute(result: CompositionResult, slotId: string): S
  * composition (the raw backend's retirement primitive is session-wide idle).
  * Refuse all admissions during shutdown/retirement, then reopen only the
  * previously independent declared routes. Never resume the retired source. */
-export function admitScopedRetirement(result: CompositionResult, handle: ScopedMaintenance, moduleId: string) {
+export function admitScopedRetirement(result: CompositionResult, handle: ScopedMaintenance, moduleId: string, pin?: ScopedMaintenancePin) {
   const state = ledgers.get(result);
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.pin || owned.fence.route || owned.fence.capturing || owned.fence.unresolved ||
+      owned.fence.pin !== pin || (pin && !pin.valid()) || owned.fence.route || owned.fence.capturing || owned.fence.unresolved ||
       owned.fence.terminal || !owned.fence.matchesGraph() || !owned.fence.modules.has(moduleId) ||
       state.operations.size !== 0 || state.admittedSteps !== 0 || state.directCalls !== 0 || state.sessionRetired) {
     return undefined;
@@ -188,8 +189,33 @@ export function admitScopedRetirement(result: CompositionResult, handle: ScopedM
   fence.retiring = true;
   return {
     valid: () => state.fence === fence && fence.retiring === true && live(result) && fence.matchesGraph(),
+    confirm: () => { if (state.fence === fence && fence.retiring && live(result) && fence.matchesGraph()) fence.retiredModule = moduleId; },
     release: () => { delete fence.retiring; },
   };
+}
+
+/** The terminal retirement witness replaces source capture only after a
+ * confirmed shutdown and resource retirement under this exact pin. */
+export function confirmedScopedRetirement(result: CompositionResult, handle: ScopedMaintenance,
+  pin: ScopedMaintenancePin, moduleId: string): boolean {
+  const owned = handles.get(handle);
+  return !!owned && owned.result === result && ledgers.get(result)?.fence === owned.fence &&
+    owned.fence.pin === pin && pin.valid() && !owned.fence.retiring && owned.fence.retiredModule === moduleId;
+}
+
+/** Bind retained candidate cleanup to the actual source's shutdown. */
+export function attachScopedShutdown(result: CompositionResult, handle: ScopedMaintenance,
+  pin: ScopedMaintenancePin, cleanup: () => Promise<void>): (() => void) | undefined {
+  const owned = handles.get(handle);
+  if (!owned || owned.result !== result || ledgers.get(result)?.fence !== owned.fence ||
+      owned.fence.pin !== pin || !pin.valid() || owned.fence.shutdownCleanup || owned.fence.terminal) return undefined;
+  const fence = owned.fence;
+  fence.shutdownCleanup = cleanup;
+  return () => { if (fence.shutdownCleanup === cleanup) delete fence.shutdownCleanup; };
+}
+
+export function scopedShutdownCleanup(result: CompositionResult): (() => Promise<void>) | undefined {
+  return ledgers.get(result)?.fence?.shutdownCleanup;
 }
 
 /** Internal capture admission. Neither a copied handle nor a caller-provided

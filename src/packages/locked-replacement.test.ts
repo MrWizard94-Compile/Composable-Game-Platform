@@ -1114,3 +1114,80 @@ test("host retirement owns authentic terminal fence, runs shutdown once and pres
     }
   } finally { removeOwnedTree(root); }
 });
+
+test("permanent read-only cutover retires original executable and repeats qualified requests until source shutdown", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-permanent-service-"));
+  try {
+    const { store, selection } = await setup(root, true, true);
+    const next = await selection("1.1.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    for (const mode of ["shutdown", "explicit-release", "bad-qualification", "shutdown-fault"] as const) {
+      const original = await selection(mode === "shutdown-fault" ? "1.0.2" : "1.0.0");
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      const composition = current.composition;
+      const sourceBackend = backendOf(composition) as WasmBackend;
+      try {
+        const initial = await captureSave(composition);
+        assert.equal((await restoreSave(composition, { ...initial.document,
+          slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        const fence = beginScopedMaintenance(composition, [target]);
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        const plan = { slotId: slot, cases: [{ input: null, expected: { count: mode === "bad-qualification" ? 9 : 0 } },
+          { input: { request: 1 }, expected: { count: 0 } }] };
+        const before = sourceBackend.resourceUsage();
+        const opened = await candidate.cutoverService(fence, plan);
+        if (mode === "bad-qualification" || mode === "shutdown-fault") {
+          if (opened.status !== "not-cutover") assert.fail(JSON.stringify(opened));
+          assert.equal(opened.source, mode === "bad-qualification" ? "unchanged" : "terminal");
+          assert.equal(opened.candidateAfter.guests, 0);
+          assert.equal(fence.resume(), mode === "bad-qualification");
+          await read(current, otherSlot, 19);
+          if (mode === "bad-qualification") await read(current, slot, 0);
+          else assert.equal((await callService(composition, slot, null)).ok, false);
+          await candidate.discard();
+        } else {
+          if (opened.status !== "cutover") assert.fail(JSON.stringify(opened));
+          assert.equal(sourceBackend.resourceUsage().guests, before.guests - 1);
+          assert.equal(sourceBackend.resourceUsage().memoryBytes, before.memoryBytes - 65536);
+          assert.equal(composition.trace.filter(row => row === target + ":shutdown").length, 1);
+          assert.equal(fence.resume(), false);
+          assert.equal(readdirSync(leases).length, 2);
+          assert.equal((await callService(composition, slot, { request: 2 })).reason, "replacement.route-input");
+          const first = callService(composition, slot, null);
+          assert.equal((await callService(composition, slot, null)).reason, "replacement.route-busy");
+          const reply = await first;
+          assert.equal(reply.ok, true, JSON.stringify(reply));
+          assert.deepEqual(reply.routedRelease, { version: "1.1.0",
+            artifactDigest: next.lock.modules.find(row => row.moduleId === target)?.artifactDigest });
+          // Beyond the original finite maximum, repeated qualified inputs
+          // still execute the retained candidate, not the retired source.
+          for (let i = 0; i < 18; i++) {
+            const nextReply = await callService(composition, slot, i % 2 ? null : { request: 1 });
+            assert.equal(nextReply.ok, true, JSON.stringify(nextReply));
+            assert.deepEqual(nextReply.output, { count: 0 });
+            assert.deepEqual(nextReply.routedRelease, reply.routedRelease);
+          }
+          await read(current, otherSlot, 19);
+          assert.equal((await captureSave(composition)).ok, false);
+          if (mode === "explicit-release") {
+            const pending = callService(composition, slot, null);
+            const releasing = opened.lease.release();
+            assert.equal((await pending).ok, true);
+            assert.equal((await releasing).candidateAfter.guests, 0);
+            assert.equal(fence.resume(), false);
+            assert.equal((await callService(composition, slot, null)).ok, false);
+            await read(current, otherSlot, 19);
+            await candidate.discard();
+          } else {
+            // No caller-side candidate release: source shutdown owns cleanup.
+            await current.shutdown();
+            assert.deepEqual(readdirSync(leases), []);
+            assert.equal((await opened.lease.release()).candidateAfter.guests, 0);
+          }
+        }
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
+  } finally { removeOwnedTree(root); }
+});

@@ -3,8 +3,9 @@ import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type RetainedStatefulObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport } from "../foundations/save.ts";
-import { installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
+import { attachScopedShutdown, confirmedScopedRetirement, installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import { encodeAbiJson } from "../foundations/abi.ts";
+import { retireScopedModule } from "../foundations/host.ts";
 import type { ServiceReport } from "../foundations/dispatch.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
 import { validateProfile } from "../foundations/profile.ts";
@@ -24,7 +25,7 @@ function policy(): ExecutionPolicy {
     maxTotalBinaryBytes: MAX_MODULES * PAGE, isolateHeapMb: 16,
   };
 }
-type Baseline = { store: string; pending: boolean; backend: WasmBackend; selection: ReturnType<typeof exactSelection> };
+type Baseline = { store: string; pending: boolean; terminal?: true; backend: WasmBackend; selection: ReturnType<typeof exactSelection> };
 const baselines = new WeakMap<ProjectActivation, Baseline>();
 
 export type LockedReplacementReport = {
@@ -67,6 +68,11 @@ export type RoutedStatefulOpen =
   | { status: "armed"; lease: Readonly<Omit<RetainedServiceLease, "next">> }
   | { status: "not-armed"; reasons: string[]; candidateAfter: ResourceUsage; candidateLeaseReleased: true };
 
+export type PermanentServiceOpen =
+  | { status: "cutover"; qualification: Extract<ReplacementRehearsal, { status: "service-handoff-matched" }>;
+      lease: Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[]; release(): Promise<RetainedServiceRelease> }> }
+  | { status: "not-cutover"; source: "unchanged" | "terminal"; reasons: string[]; candidateAfter: ResourceUsage; candidateLeaseReleased: true };
+
 export type LockedReplacementCandidate = {
   readonly modules: readonly ProjectActivationModuleIdentity[];
   /** Rehearse once, then retire the candidate even on refusal. */
@@ -87,6 +93,8 @@ export type LockedReplacementCandidate = {
   retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
   /** Publish one qualified read-only route at the original public service entry, for a frozen workload. */
   routeServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RoutedServiceOpen>;
+  /** Irreversible read-only cutover for a repeatable, independently qualified input set. */
+  cutoverService(maintenance: ScopedMaintenance, qualification: unknown): Promise<PermanentServiceOpen>;
   /** Arm one mutating public request; acknowledge only after verified source commit. */
   routeStatefulCommit(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen>;
   /** Retain one candidate for 2–16 verified, individually committed requests. */
@@ -166,7 +174,7 @@ export async function prepareLockedWasmReplacement(
   current: ProjectActivation, profileInput: unknown, lockInput: unknown, moduleId: string,
 ): Promise<LockedReplacementCandidate> {
   const registered = baselines.get(current);
-  if (!registered || !live(current) || registered.pending || backendOf(current.composition) !== registered.backend) {
+  if (!registered || !live(current) || registered.pending || registered.terminal || backendOf(current.composition) !== registered.backend) {
     throw Error("Locked replacement requires an available adapter-owned baseline.");
   }
   // Capture a nonoptional owner for the nested asynchronous cleanup function.
@@ -202,6 +210,9 @@ export async function prepareLockedWasmReplacement(
   let retainedCall: Promise<RetainedServiceReply> | undefined;
   let statefulOpening: Promise<RoutedStatefulOpen> | undefined;
   let statefulCall: Promise<ServiceReport> | undefined;
+  let permanentOpening: Promise<PermanentServiceOpen> | undefined;
+  let permanentCall: Promise<ServiceReport> | undefined;
+  let detachShutdown: (() => void) | undefined;
   let stopRetained = false;
   let closing: Promise<void> | undefined;
   let closed = false;
@@ -229,6 +240,8 @@ export async function prepareLockedWasmReplacement(
       if (failures.length) throw new AggregateError(failures, "Replacement retirement was not verified.");
       transferPin?.release();
       transferPin = undefined;
+      detachShutdown?.();
+      detachShutdown = undefined;
       closed = true;
       owner.pending = false;
     })().finally(() => { closing = undefined; });
@@ -383,6 +396,103 @@ export async function prepareLockedWasmReplacement(
     return retaining;
   }
 
+  async function releasePermanent(): Promise<RetainedServiceRelease> {
+    stopRetained = true;
+    if (permanentCall) {
+      try { await permanentCall; } catch { /* retry cleanup only */ }
+    }
+    await close();
+    return { candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+  }
+
+  function cutoverService(maintenance: ScopedMaintenance, qualification: unknown): Promise<PermanentServiceOpen> {
+    const plan = freezeServiceHandoff(qualification);
+    const cases = new Map(plan.cases.map(row => [JSON.stringify(row.input), row]));
+    if (cases.size !== plan.cases.length) throw Error("Permanent service qualification requires unique exact JSON inputs.");
+    if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
+    used = true;
+    permanentOpening = (async (): Promise<PermanentServiceOpen> => {
+      let keep = false;
+      let source: "unchanged" | "terminal" = "unchanged";
+      let reasons = ["replacement.cutover-authority"];
+      try {
+        transferPin = pinScopedMaintenance(current.composition, maintenance);
+        const pin = transferPin;
+        // Do not strand additional affected routes. The first permanent
+        // cutover supports exactly one affected service and one provider.
+        if (pin && maintenance.slots.length === 1 && maintenance.slots[0] === plan.slotId) {
+          detachShutdown = attachScopedShutdown(current.composition, maintenance, pin, async () => {
+            stopRetained = true;
+            try { await permanentOpening; } catch { /* still retire */ }
+            await releasePermanent();
+          });
+          const holder: { observe?: RetainedServiceObserver } = {};
+          const confirmed = () => confirmedScopedRetirement(current.composition, maintenance, pin, moduleId);
+          if (detachShutdown) {
+            const result = await rehearseScopedTransfer(current.composition, candidate.composition, moduleId,
+              maintenance, pin, plan, observe => { holder.observe = observe; }, undefined, undefined, undefined, confirmed);
+            if ("reasons" in result) reasons = result.reasons;
+            if (result.status === "service-handoff-matched" && holder.observe && pin.valid() && !stopRetained) {
+              const identity = candidate.modules.find(row => row.moduleId === moduleId);
+              const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
+              if (!identity || !contribution) throw Error("Cutover route identity is missing.");
+              const retired = await retireScopedModule(current.composition, maintenance, moduleId, pin);
+              if (retired.status !== "refused") {
+                source = "terminal";
+                owner.terminal = true;
+              }
+              if (retired.status !== "retired") reasons = [retired.reason];
+              else if (confirmed() && !stopRetained) {
+                const observe = holder.observe;
+                const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
+                let checkingInput = false;
+                removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
+                  (input): Promise<ServiceReport> => {
+                    if (permanentCall || checkingInput) return Promise.resolve(refuse("replacement.route-busy"));
+                    if (stopRetained || closing || closed || !confirmed()) return Promise.resolve(refuse("replacement.route-closed"));
+                    checkingInput = true;
+                    let encoded: ReturnType<typeof encodeAbiJson>;
+                    try { encoded = encodeAbiJson(input); }
+                    finally { checkingInput = false; }
+                    const row = encoded.ok ? cases.get(encoded.json) : undefined;
+                    if (!row) return Promise.resolve(refuse("replacement.route-input"));
+                    if (stopRetained || closing || closed || !confirmed()) return Promise.resolve(refuse("replacement.route-closed"));
+                    const pending = Promise.resolve().then(async (): Promise<ServiceReport> => {
+                      try {
+                        const observed = await observe(row);
+                        if (observed.ok && confirmed()) return { ok: true, slotId: plan.slotId, moduleId,
+                          contributionId: contribution.id, output: observed.output,
+                          routedRelease: { version: identity.version, artifactDigest: identity.artifactDigest } };
+                        stopRetained = true;
+                        await close();
+                        return refuse(observed.ok ? "replacement.cutover-authority" : observed.reason);
+                      } catch (error) {
+                        stopRetained = true;
+                        await close();
+                        throw error;
+                      }
+                    }).finally(() => { permanentCall = undefined; });
+                    permanentCall = pending;
+                    return pending;
+                  }, false, moduleId);
+                if (removeRoute) {
+                  keep = true;
+                  return { status: "cutover", qualification: result, lease: Object.freeze({
+                    slotId: plan.slotId, modules: candidate.modules, release: releasePermanent,
+                  }) };
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        if (!keep) await close();
+      }
+      return { status: "not-cutover", source, reasons, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+    })();
+    return permanentOpening;
+  }
+
   async function releaseStateful(): Promise<RetainedServiceRelease> {
     stopRetained = true;
     const pending = statefulCall;
@@ -535,7 +645,14 @@ export async function prepareLockedWasmReplacement(
       routeStatefulCommit(maintenance, plan, expectedSource),
     routeStatefulWindow: (maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown) =>
       routeStatefulCommit(maintenance, plan, expectedSource, true),
+    cutoverService,
     async discard(): Promise<void> {
+      if (permanentOpening) {
+        stopRetained = true;
+        try { await permanentOpening; } catch { /* retry retirement below */ }
+        await releasePermanent();
+        return;
+      }
       if (statefulOpening) {
         stopRetained = true;
         try { await statefulOpening; } catch { /* retry retirement below */ }

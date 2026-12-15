@@ -348,6 +348,7 @@ export async function rehearseScopedTransfer(
   stateful?: StatefulHandoffPlan,
   expectedSource?: ScopedCheckpoint,
   retainStateful?: (observer: RetainedStatefulObserver) => void,
+  retiredSource?: () => boolean,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -500,6 +501,7 @@ export async function rehearseScopedTransfer(
           state(unchanged.document) === expectedState;
       };
       const checkSource = async () => {
+        if (retiredSource?.()) return true;
         const again = await capturePinnedScopedCheckpoint(current, maintenance, pin);
         return again.status === "captured" && canonical(again.checkpoint) === canonical(source.checkpoint);
       };

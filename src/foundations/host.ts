@@ -7,7 +7,7 @@ import { isExclusiveSlot, slotRequiresCallable } from "./slots.ts";
 import type { SlotKind } from "./slots.ts";
 import type { ExecutionBackend, ExecutionPolicy, ExecutionSession, HostGrant } from "./backend.ts";
 import type { IsolateBackend } from "./wasm-isolate.ts";
-import { admitDirectSessionCall, admitScopedRetirement, invalidateScopedMaintenance, noteScopedSessionRetirement, type ScopedMaintenance } from "./scoped-maintenance.ts";
+import { admitDirectSessionCall, admitScopedRetirement, invalidateScopedMaintenance, noteScopedSessionRetirement, scopedShutdownCleanup, type ScopedMaintenance, type ScopedMaintenancePin } from "./scoped-maintenance.ts";
 import { inLane, runInLane } from "./save-zone.ts";
 export type { ExecutionSession };
 import {
@@ -1123,14 +1123,14 @@ export async function compose(packages: readonly ModulePackage[], options: Compo
   let retiring: Promise<ScopedRetirementReport> | undefined;
   const enteredRetirement = new Set<string>();
   const retirementDiagnostics: Diagnostic[] = [];
-  const retireModule = (maintenance: ScopedMaintenance, moduleId: string): Promise<ScopedRetirementReport> => {
+  const retireModule = (maintenance: ScopedMaintenance, moduleId: string, pin?: ScopedMaintenancePin): Promise<ScopedRetirementReport> => {
     const refuse = (reason: string): Promise<ScopedRetirementReport> =>
       Promise.resolve({ status: "refused", moduleId, reason });
     const isolate = backend as Partial<IsolateBackend>;
     if (backend.id !== "wasm-isolate" || !backend.enforcesLimits || backend.grants.length !== 0 ||
         typeof isolate.retireGuest !== "function" || !initialized.includes(moduleId) ||
         enteredRetirement.has(moduleId) || retiring || finishing) return refuse("retirement.backend-or-lifecycle");
-    const lease = admitScopedRetirement(built, maintenance, moduleId);
+    const lease = admitScopedRetirement(built, maintenance, moduleId, pin);
     if (!lease) return refuse("retirement.authority-or-busy");
     enteredRetirement.add(moduleId);
     const pending = Promise.resolve().then(async (): Promise<ScopedRetirementReport> => {
@@ -1148,7 +1148,10 @@ export async function compose(packages: readonly ModulePackage[], options: Compo
           if (await isolate.retireGuest!(session, moduleId) !== "retired") problems.push("Guest retirement was not confirmed.");
         } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
         if (!lease.valid()) problems.push("Maintenance authority changed during retirement.");
-        if (!problems.length) return { status: "retired", moduleId };
+        if (!problems.length) {
+          lease.confirm();
+          return { status: "retired", moduleId };
+        }
         const reason = problems.join("; ");
         retirementDiagnostics.push(errorDiagnostic("lifecycle.exception", `Selective retirement of "${moduleId}" failed: ${reason}`,
           { phase: "shutdown", moduleId }));
@@ -1161,12 +1164,19 @@ export async function compose(packages: readonly ModulePackage[], options: Compo
   const shutdown = (): Promise<ShutdownReport> => {
     if (finishing) return finishing.then(() => ({ already: true, order: [], diagnostics: [] }));
     built.quiesced = true;
+    const cleanup = scopedShutdownCleanup(built);
     invalidateScopedMaintenance(built);
     const shutdownDiagnostics: Diagnostic[] = [];
     const pendingRetirement = retiring;
     finishing = (async () => {
       if (pendingRetirement) await pendingRetirement;
       shutdownDiagnostics.push(...retirementDiagnostics);
+      if (cleanup) {
+        try { await cleanup(); }
+        catch (error) {
+          shutdownDiagnostics.push(errorDiagnostic("lifecycle.exception", `Replacement cleanup failed: ${error instanceof Error ? error.message : String(error)}`, { phase: "shutdown" }));
+        }
+      }
       const shutdownOrder = [...initialized].reverse().filter(id => !enteredRetirement.has(id));
       try {
         for (const moduleId of shutdownOrder) {
@@ -1437,12 +1447,12 @@ const memoryOf = new WeakMap<CompositionResult, ReadonlyMap<string, unknown>>();
 const implOf = new WeakMap<CompositionResult, ReadonlyMap<string, ModuleImplementation | undefined>>();
 const backendOfMap = new WeakMap<CompositionResult, ExecutionBackend>();
 const sessionOfMap = new WeakMap<CompositionResult, ExecutionSession>();
-const selectiveRetirements = new WeakMap<CompositionResult, (maintenance: ScopedMaintenance, moduleId: string) => Promise<ScopedRetirementReport>>();
+const selectiveRetirements = new WeakMap<CompositionResult, (maintenance: ScopedMaintenance, moduleId: string, pin?: ScopedMaintenancePin) => Promise<ScopedRetirementReport>>();
 
 /** Internal host-owned terminal retirement. Not a public replacement or resume API. */
-export function retireScopedModule(result: CompositionResult, maintenance: ScopedMaintenance, moduleId: string): Promise<ScopedRetirementReport> {
+export function retireScopedModule(result: CompositionResult, maintenance: ScopedMaintenance, moduleId: string, pin?: ScopedMaintenancePin): Promise<ScopedRetirementReport> {
   const retire = selectiveRetirements.get(result);
-  return retire ? retire(maintenance, moduleId) : Promise.resolve({ status: "refused", moduleId, reason: "retirement.owner" });
+  return retire ? retire(maintenance, moduleId, pin) : Promise.resolve({ status: "refused", moduleId, reason: "retirement.owner" });
 }
 
 // Only dispatch/save bodies that already own a scoped admission use these

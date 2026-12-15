@@ -1,6 +1,6 @@
 # ADR 0036 — Host-owned scoped terminal retirement
 
-Status: candidate; fresh CI required. Integrated base `e656d3a81eaced3a7a2b2ecfd2542e2ba88f4840`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging and main push workflows passed on `08c405fd85c386eb7b90a47969b8001c5e39a5fc`. Integrated base `e656d3a81eaced3a7a2b2ecfd2542e2ba88f4840`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The internal host-owned `retireScopedModule` accepts only the actual active composition and authentic idle maintenance handle, with a target inside its declared impact closure, no pin, route, or pending operation and a grant-free isolated backend. Admission synchronously establishes a terminal fence and temporarily closes all public dispatch while the single module shutdown hook and raw selective retirement execute. On completion, independent declared routes reopen; affected routes, direct session operations, full and scoped saves, new pins and original resume remain refused. Changed graph evidence fails closed. No public index export or ordinary removal API is introduced.
 

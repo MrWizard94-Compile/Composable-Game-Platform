@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R12 host terminal retirement candidate:** [ADR 0036](adr/0036-host-scoped-retirement.md) binds selective worker retirement to an authentic idle composition fence, one shutdown hook, terminal admission and failure evidence. Independent declared routes resume after the short retirement operation. No permanent replacement or package-lease split yet.
+**R13 permanent read-only cutover candidate:** [ADR 0037](adr/0037-permanent-read-only-cutover.md) qualifies one exact-lock read-only service and retires the original target, then routes repeated qualified inputs to the retained candidate until explicit release or source shutdown. Terminal fencing prevents original fallback. Not general stateful cutover.
+
+**R12 host terminal retirement integrated (CI passed):** [ADR 0036](adr/0036-host-scoped-retirement.md) binds selective worker retirement to an authentic idle composition fence, one shutdown hook, terminal admission and failure evidence. Independent declared routes resume after the short retirement operation. No permanent replacement or package-lease split yet.
 
 **R11 isolate retirement primitive integrated (CI passed):** [ADR 0035](adr/0035-selective-isolate-retirement.md) adds an idle raw-session guest retirement boundary, exact per-guest reservation refund after confirmed worker termination, non-restartable tombstones and independent guest continuity. Not wired into composition lifecycle or permanent replacement.
 
