@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
+import { backendOf, captureSave, restoreSave, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type RetainedStatefulObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
-import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport, type SaveSlice } from "../foundations/save.ts";
+import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport, type SaveSlice, type SaveDocument } from "../foundations/save.ts";
 import { attachScopedShutdown, confirmedScopedRetirement, installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import { encodeAbiJson } from "../foundations/abi.ts";
 import { retireScopedModule } from "../foundations/host.ts";
@@ -11,6 +11,7 @@ import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts"
 import { validateProfile } from "../foundations/profile.ts";
 import { projectLockModules, validateProjectLock } from "./project-lock.ts";
 import { activateWasmProject, type ProjectActivation, type ProjectActivationModuleIdentity } from "./project-activation.ts";
+import { createCutoverJournal, readCutoverJournal, type CutoverJournalRecord } from "./cutover-journal.ts";
 import { freezeTrial, runReplacementTrial, type FrozenTrial, type ReplacementTrialReport } from "./replacement-trial.ts";
 
 /** Narrow R2 pilot envelope, applied identically to each separate activation. */
@@ -83,7 +84,7 @@ export type PermanentStatefulCheckpoint = {
 export type PermanentStatefulOpen =
   | { status: "cutover"; qualification: Extract<ReplacementRehearsal, { status: "stateful-handoff-matched" }>;
       lease: Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[];
-        totalRequests: number; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease> }> }
+        totalRequests: number; journalId: string; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease> }> }
   | Extract<PermanentServiceOpen, { status: "not-cutover" }>;
 
 export type LockedReplacementCandidate = {
@@ -157,6 +158,48 @@ async function activate(store: string, selection: ReturnType<typeof exactSelecti
     throw Error("Locked replacement activation refused or differed from the selected lock.");
   }
   return value;
+}
+
+/** Offline, disposable recovery proof. No route publication, state mutation
+ * of a live source, or automatic continuation after process restart. The caller
+ * supplies the expected latest sequence from an independent receipt. */
+export async function verifyCutoverRecovery(storeDirectory: string, profile: unknown, lock: unknown,
+  journalId: string, expectedSequence: number): Promise<{ checkpoint: PermanentStatefulCheckpoint; restored: string[] }> {
+  const store = resolve(storeDirectory);
+  const selection = exactSelection(store, profile, lock);
+  const record: CutoverJournalRecord = readCutoverJournal(store, journalId, expectedSequence);
+  if (record.modules.length !== selection.modules.length ||
+      record.modules.some((row, i) => !sameIdentity(row, selection.modules[i]!))) {
+    throw Error("Recovery lock differs from the persisted exact release set.");
+  }
+  const target = record.document.slices.find(row => row.moduleId === record.checkpoint.target.moduleId);
+  const identity = selection.modules.find(row => row.moduleId === record.checkpoint.target.moduleId);
+  if (!target || !identity || identity.version !== record.checkpoint.release.version ||
+      identity.artifactDigest !== record.checkpoint.release.artifactDigest ||
+      JSON.stringify(target) !== JSON.stringify(record.checkpoint.target)) throw Error("Recovery target identity differs.");
+  const activation = await activate(store, selection);
+  const retire = retirement(store, activation, backend(activation));
+  try {
+    const initial = await captureSave(activation.composition);
+    const document = record.document;
+    const schema = (doc: SaveDocument) => JSON.stringify(doc.slices.map(({ moduleId, version }) => ({ moduleId, version })));
+    if (!initial.ok || initial.notices.length || initial.document.fingerprint !== document.fingerprint ||
+        initial.document.profileName !== document.profileName || initial.document.foundationsApi !== document.foundationsApi ||
+        schema(initial.document) !== schema(document)) throw Error("Recovery composition or state schema differs.");
+    const applied = await restoreSave(activation.composition, document);
+    const after = await captureSave(activation.composition);
+    // Save payloads are normalized by captureSave; compare canonical JSON
+    // (object key order is not part of declared state).
+    const canonical = (value: unknown) => JSON.stringify(value, (_key, row: unknown) =>
+      row && typeof row === "object" && !Array.isArray(row)
+        ? Object.fromEntries(Object.keys(row).sort().map(key => [key, (row as Record<string, unknown>)[key]])) : row);
+    if (!applied.ok || applied.notices.length || !after.ok || after.notices.length ||
+        canonical(after.document) !== canonical(document) ||
+        canonical([...applied.applied].sort()) !== canonical(document.slices.map(row => row.moduleId).sort())) {
+      throw Error("Recovery import or complete state verification failed.");
+    }
+    return { checkpoint: record.checkpoint, restored: [...applied.applied].sort() };
+  } finally { await retire(); }
 }
 
 /**
@@ -541,12 +584,12 @@ export async function prepareLockedWasmReplacement(
             await retireReplica();
             if ("reasons" in trial) reasons = trial.reasons;
             if (trial.status === "stateful-handoff-matched" && pin.valid() && !stopRetained) {
-              const holder: { observe?: RetainedStatefulObserver } = {};
+              const holder: { observe?: RetainedStatefulObserver; initial?: SaveDocument } = {};
               const confirmed = () => confirmedScopedRetirement(current.composition, maintenance, pin, moduleId);
               const transferred = await rehearseScopedTransfer(current.composition, candidate.composition, moduleId,
-                maintenance, pin, undefined, undefined, plan, before, observe => { holder.observe = observe; }, confirmed);
+                maintenance, pin, undefined, undefined, plan, before, (observe, initial) => { holder.observe = observe; holder.initial = initial; }, confirmed);
               if ("reasons" in transferred) reasons = transferred.reasons;
-              if (transferred.status === "scoped-transfer-matched" && holder.observe && pin.valid() && !stopRetained) {
+              if (transferred.status === "scoped-transfer-matched" && holder.observe && holder.initial && pin.valid() && !stopRetained) {
                 const identity = candidate.modules.find(row => row.moduleId === moduleId);
                 const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
                 const target = before.slices.find(row => row.moduleId === moduleId);
@@ -559,6 +602,9 @@ export async function prepareLockedWasmReplacement(
                 if (retired.status !== "refused") { source = "terminal"; owner.terminal = true; }
                 if (retired.status !== "retired") reasons = [retired.reason];
                 else if (confirmed() && !stopRetained) {
+                  const journal = createCutoverJournal(owner.store);
+                  journal.append({ sequence: 0, modules: candidate.modules, slotId: plan.slotId,
+                    checkpoint: last, document: holder.initial });
                   const observe = holder.observe;
                   const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
                   let checkingInput = false;
@@ -580,7 +626,10 @@ export async function prepareLockedWasmReplacement(
                           if (observed.ok && confirmed()) {
                             // Publish the verified checkpoint before returning
                             // output. No writes to the retired executable.
-                            last = { ...last, sequence: last.sequence + 1, target: observed.target };
+                            const next = { ...last, sequence: last.sequence + 1, target: observed.target };
+                            journal.append({ sequence: next.sequence, modules: candidate.modules, slotId: plan.slotId,
+                              checkpoint: next, document: observed.document });
+                            last = next;
                             return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
                               output: observed.output, routedRelease: { ...last.release } };
                           }
@@ -600,7 +649,7 @@ export async function prepareLockedWasmReplacement(
                     keep = true;
                     return { status: "cutover", qualification: trial, lease: Object.freeze({
                       slotId: plan.slotId, modules: candidate.modules, totalRequests: plan.cases.length,
-                      checkpoint, release: releasePermanent,
+                      journalId: journal.id, checkpoint, release: releasePermanent,
                     }) };
                   }
                 }

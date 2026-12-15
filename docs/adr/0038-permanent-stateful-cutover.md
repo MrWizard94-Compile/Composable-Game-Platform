@@ -1,6 +1,6 @@
 # ADR 0038 — Permanent stateful executable cutover
 
-Status: candidate; fresh CI required. Integrated base `303fdd2dd61157316495e1e41fcb704b8de49c3c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging and main push workflows passed on `c08aa8538dbe7a45c54f6c0c1c7f2ef40bea468c`. Integrated base `303fdd2dd61157316495e1e41fcb704b8de49c3c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The explicit package-owned `cutoverStateful` operation freezes the source checkpoint, qualification oracle and finite 1–16 request oracle. Require one affected mutating service with a unique target and same-schema state. Qualify a disposable exact replacement lock replica against the source, retire it, independently transfer the unchanged source into the actual retained candidate, then retire the original worker under the same authenticated pin. Only confirmed retirement permits terminal route publication. The retained candidate now owns evolving state; never import into the retired source. Every admitted case verifies prior candidate state, actual output, expected target and unrelated candidate state, and terminal retirement authority. Advance a detached in-memory target checkpoint (exact candidate identity, sequence, slice) before acknowledging output. Caller mutation of checkpoint copies cannot change authority.
 

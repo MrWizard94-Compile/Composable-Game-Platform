@@ -316,7 +316,7 @@ export async function preflightStatefulRoute(
 /** Private observer over a single transferred candidate. The adapter supplies
  * the last independently committed source checkpoint, never caller input. */
 export type RetainedStatefulObservation =
-  | { ok: true; output: unknown; target: SaveSlice }
+  | { ok: true; output: unknown; target: SaveSlice; document: SaveDocument }
   | { ok: false; reason: string };
 export type RetainedStatefulObserver = (
   row: StatefulHandoffPlan["cases"][number], sourceBefore: ScopedCheckpoint,
@@ -347,7 +347,7 @@ export async function rehearseScopedTransfer(
   retain?: (observer: RetainedServiceObserver) => void,
   stateful?: StatefulHandoffPlan,
   expectedSource?: ScopedCheckpoint,
-  retainStateful?: (observer: RetainedStatefulObserver) => void,
+  retainStateful?: (observer: RetainedStatefulObserver, initial: SaveDocument) => void,
   retiredSource?: () => boolean,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
@@ -469,13 +469,13 @@ export async function rehearseScopedTransfer(
           if (!await checkCandidate(nextTarget) || !authority()) return fail("replacement.stateful-state");
           if (!await sourceUnchanged(sourceBefore) || !authority()) return fail("replacement.stateful-source");
           targetState = nextTarget;
-          return { ok: true, target: nextTarget, output: JSON.parse(output.json) as unknown };
+          return { ok: true, target: nextTarget, document: expectedDocument(nextTarget), output: JSON.parse(output.json) as unknown };
         });
         if (retainStateful) {
           if (!authority() || !await sourceUnchanged(source.checkpoint) || !authority()) {
             return discard("replacement.stateful-source");
           }
-          retainStateful(observe);
+          retainStateful(observe, expectedDocument(originalTarget));
           return { status: "scoped-transfer-matched", review, scope: [...scope],
             restored: [...transferred.applied].sort(cmp), notices };
         }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,7 +10,7 @@ import { abiExports, abiSupportFuncs, compileWasm, scriptedGuest, storeGuest, wa
 import { registerStagedPackage } from "./local-store.ts";
 import { createProjectLock } from "./project-lock.ts";
 import { removeOwnedTree } from "./owned-tree.ts";
-import { openLockedWasmBaseline, prepareLockedWasmReplacement } from "./locked-replacement.ts";
+import { openLockedWasmBaseline, prepareLockedWasmReplacement, verifyCutoverRecovery } from "./locked-replacement.ts";
 
 const target = "org.example.counter";
 const other = "org.example.independent";
@@ -1282,6 +1282,15 @@ test("permanent stateful cutover owns evolving state and preserves verified pref
           }
           assert.deepEqual(opened.lease.checkpoint().target.payload, { count });
           assert.equal((await opened.lease.release()).candidateAfter.guests, 0);
+          const recovered = await verifyCutoverRecovery(store, next.profile, next.lock, opened.lease.journalId, count);
+          assert.deepEqual(recovered.checkpoint, opened.lease.checkpoint());
+          await assert.rejects(verifyCutoverRecovery(store, next.profile, next.lock, opened.lease.journalId, count - 1), /stale or incomplete/);
+          await assert.rejects(verifyCutoverRecovery(store, original.profile, original.lock, opened.lease.journalId, count), /persisted exact release/);
+          const lastFile = join(store, opened.lease.journalId, count + ".json");
+          const bytes = readFileSync(lastFile);
+          writeFileSync(lastFile, Buffer.concat([bytes, Buffer.from(" ")]));
+          await assert.rejects(verifyCutoverRecovery(store, next.profile, next.lock, opened.lease.journalId, count), /digest differs/);
+          writeFileSync(lastFile, bytes);
           assert.equal(fence.resume(), false);
         } finally { await candidate.discard(); }
       } finally { await current.shutdown(); }
