@@ -332,13 +332,19 @@ export async function prepareLockedWasmReplacement(
             const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
             if (!identity || !contribution) throw Error("Qualified route identity is missing.");
             const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
+            let checkingInput = false;
             removeRoute = installScopedServiceRoute(current.composition, maintenance, transferPin, plan.slotId,
               async (input): Promise<ServiceReport> => {
                 if (stopRetained || closed || closing) return refuse("replacement.route-closed");
-                if (retainedCall) return refuse("replacement.route-busy");
+                if (retainedCall || checkingInput) return refuse("replacement.route-busy");
                 const row = workload.cases[index];
                 if (!row) return refuse("replacement.route-exhausted");
-                const actual = encodeAbiJson(input);
+                // Encoding caller objects can execute getters. Do not permit a
+                // reentrant dispatch to consume the case during input validation.
+                checkingInput = true;
+                let actual: ReturnType<typeof encodeAbiJson>;
+                try { actual = encodeAbiJson(input); }
+                finally { checkingInput = false; }
                 // Exact JSON byte equality, including object key order. Dispatch
                 // uses the frozen independent input, never caller-owned objects.
                 if (!actual.ok || actual.json !== JSON.stringify(row.input)) return refuse("replacement.route-input");

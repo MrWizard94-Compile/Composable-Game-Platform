@@ -248,7 +248,8 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 30000) {
         throw Error("Scoped drain timeout must be an integer from 0 to 30000 ms.");
       }
-      if (!valid()) return { status: "inactive", pending: pending().length };
+      // The original drain is not an idle proof once a candidate owns a route.
+      if (!valid() || fence.route) return { status: "inactive", pending: pending().length };
       const admitted = pending();
       if (admitted.length === 0) return { status: "drained", pending: 0 };
       if (timeoutMs > 0) {

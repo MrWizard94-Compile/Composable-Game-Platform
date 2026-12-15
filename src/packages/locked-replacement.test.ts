@@ -786,6 +786,15 @@ test("qualified read-only executable route handles public dispatch without origi
           assert.equal(Object.hasOwn(opened.lease, "next"), false);
           assert.equal(fence.resume(), false);
           assert.equal((await callService(current.composition, slot, { request: 0 })).reason, "replacement.route-input");
+          assert.equal((await fence.drain(0)).status, "inactive");
+          const reentrant: ReturnType<typeof callService>[] = [];
+          const invalid = { get request() {
+            reentrant.push(callService(current.composition, slot, { request: 1 }));
+            return 0;
+          } };
+          assert.equal((await callService(current.composition, slot, invalid)).reason, "replacement.route-input");
+          assert.ok(reentrant.length > 0);
+          for (const nested of reentrant) assert.equal((await nested).reason, "replacement.route-busy");
           const pending = callService(current.composition, slot, { request: 1 });
           assert.equal((await callService(current.composition, slot, { request: 2 })).reason, "replacement.route-busy");
           const first = await pending;
