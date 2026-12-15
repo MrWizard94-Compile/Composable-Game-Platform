@@ -950,3 +950,104 @@ test("one-request public stateful route acknowledges only a verified source comm
     }
   } finally { removeOwnedTree(root); }
 });
+
+test("retained stateful window preserves every acknowledged prefix across multiple public requests", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-stateful-window-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const next = await selection("1.4.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    for (const mode of ["complete", "cancel", "bad-second", "rollback-first", "unresolved-first"] as const) {
+      const version = mode === "rollback-first" ? "1.2.0" : mode === "unresolved-first" ? "1.0.1" : "1.0.0";
+      const original = await selection(version);
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      try {
+        const initial = await captureSave(current.composition);
+        assert.equal((await restoreSave(current.composition, { ...initial.document,
+          slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        const fence = beginScopedMaintenance(current.composition, [target]);
+        const before = await captureScopedCheckpoint(current.composition, fence);
+        if (before.status !== "captured") assert.fail(JSON.stringify(before));
+        const plan = { slotId: slot, cases: [
+          { input: { request: 1 }, expected: { count: 1 }, expectedTargetPayload: { count: 1 } },
+          { input: { request: 2 }, expected: { count: mode === "bad-second" ? 9 : 2 }, expectedTargetPayload: { count: 2 } },
+          { input: { request: 3 }, expected: { count: 3 }, expectedTargetPayload: { count: 3 } },
+        ] };
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          assert.throws(() => candidate.routeStatefulWindow(fence, { ...plan, cases: plan.cases.slice(0, 1) },
+            before.checkpoint), /2–16/);
+          const opening = candidate.routeStatefulWindow(fence, plan, before.checkpoint);
+          plan.cases[0]!.expected.count = -1;
+          const opened = await opening;
+          if (opened.status !== "armed") assert.fail(JSON.stringify(opened));
+          assert.equal(opened.lease.totalRequests, 3);
+          assert.equal(Object.hasOwn(opened.lease, "next"), false);
+          const retainedLeases = readdirSync(leases).sort();
+          assert.equal(retainedLeases.length, 2);
+          assert.equal(fence.resume(), false);
+          assert.equal((await callService(current.composition, slot, { request: 2 })).reason, "replacement.route-input");
+          const first = callService(current.composition, slot, { request: 1 });
+          assert.equal((await callService(current.composition, slot, { request: 1 })).reason, "replacement.route-busy");
+          await read(current, otherSlot, 19);
+          const firstReply = await first;
+          let count = 0;
+          if (mode === "rollback-first" || mode === "unresolved-first") {
+            assert.equal(firstReply.ok, false, JSON.stringify(firstReply));
+            assert.equal(firstReply.stateCommit, mode === "rollback-first" ? "rolled-back" : "unresolved");
+            assert.equal(firstReply.output, undefined);
+          } else {
+            assert.equal(firstReply.ok, true, JSON.stringify(firstReply));
+            assert.equal(firstReply.stateCommit, "committed");
+            assert.deepEqual(firstReply.output, { count: 1 });
+            assert.deepEqual(readdirSync(leases).sort(), retainedLeases);
+            count = 1;
+            assert.equal(fence.resume(), false);
+            if (mode === "complete") {
+              const second = await callService(current.composition, slot, { request: 2 });
+              assert.equal(second.ok, true, JSON.stringify(second));
+              assert.equal(second.stateCommit, "committed");
+              assert.deepEqual(second.output, { count: 2 });
+              assert.deepEqual(second.routedRelease, firstReply.routedRelease);
+              assert.deepEqual(readdirSync(leases).sort(), retainedLeases);
+              const third = callService(current.composition, slot, { request: 3 });
+              const releasing = opened.lease.release();
+              assert.equal((await callService(current.composition, slot, { request: 3 })).ok, false);
+              const thirdReply = await third;
+              assert.equal(thirdReply.ok, true, JSON.stringify(thirdReply));
+              assert.deepEqual(thirdReply.output, { count: 3 });
+              assert.equal(thirdReply.stateCommit, "committed");
+              await releasing;
+              count = 3;
+            } else if (mode === "bad-second") {
+              const failed = await callService(current.composition, slot, { request: 2 });
+              assert.equal(failed.ok, false);
+              assert.equal(failed.reason, "replacement.stateful-output");
+              assert.equal(failed.output, undefined);
+            }
+          }
+          const retired = await opened.lease.release();
+          assert.equal(retired.candidateLeaseReleased, true);
+          assert.equal(retired.candidateAfter.guests, 0);
+          assert.equal(retired.candidateAfter.memoryBytes, 0);
+          assert.equal(retired.candidateAfter.binaryBytes, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.equal((await callService(current.composition, slot, { request: 3 })).ok, false);
+          await read(current, otherSlot, 19);
+          if (mode === "unresolved-first") {
+            assert.equal(fence.resume(), false);
+            assert.equal((await captureScopedCheckpoint(current.composition, fence)).status, "refused");
+          } else {
+            const after = await captureScopedCheckpoint(current.composition, fence);
+            if (after.status !== "captured") assert.fail(JSON.stringify(after));
+            assert.deepEqual(after.checkpoint.slices.find(row => row.moduleId === target)?.payload, { count });
+            assert.equal(fence.resume(), true);
+            await read(current, slot, count);
+          }
+        } finally { await candidate.discard(); }
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
+  } finally { removeOwnedTree(root); }
+});

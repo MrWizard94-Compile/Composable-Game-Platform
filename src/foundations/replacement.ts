@@ -313,6 +313,15 @@ export async function preflightStatefulRoute(
   return pin.valid() && again.ok && canonical(again) === canonical(review) ? review : refuse("replacement.changed");
 }
 
+/** Private observer over a single transferred candidate. The adapter supplies
+ * the last independently committed source checkpoint, never caller input. */
+export type RetainedStatefulObservation =
+  | { ok: true; output: unknown; target: SaveSlice }
+  | { ok: false; reason: string };
+export type RetainedStatefulObserver = (
+  row: StatefulHandoffPlan["cases"][number], sourceBefore: ScopedCheckpoint,
+) => Promise<RetainedStatefulObservation>;
+
 export type RetainedServiceObservation =
   | { ok: true; output: unknown }
   | { ok: false; reason: string };
@@ -338,6 +347,7 @@ export async function rehearseScopedTransfer(
   retain?: (observer: RetainedServiceObserver) => void,
   stateful?: StatefulHandoffPlan,
   expectedSource?: ScopedCheckpoint,
+  retainStateful?: (observer: RetainedStatefulObserver) => void,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -347,6 +357,7 @@ export async function rehearseScopedTransfer(
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   const scope = review.impact.reviewRequired;
   if (!pin.valid()) return refuse("replacement.scoped-source");
+  if (retainStateful && (!stateful || !expectedSource)) return refuse("replacement.stateful-route");
   if (stateful && (handoff || retain || !maintenance.slots.includes(stateful.slotId) ||
       !mutatingTarget(current, stateful.slotId, moduleId) || !mutatingTarget(candidate, stateful.slotId, moduleId))) {
     return refuse("replacement.stateful-route");
@@ -413,9 +424,9 @@ export async function rehearseScopedTransfer(
           return pin.valid() && checked.ok && canonical(checked) === canonical(review) &&
             mutatingTarget(current, stateful.slotId, moduleId) && mutatingTarget(candidate, stateful.slotId, moduleId);
         };
-        const sourceUnchanged = async () => {
+        const sourceUnchanged = async (expectedBefore: ScopedCheckpoint) => {
           const observed = await capturePinnedScopedCheckpoint(current, maintenance, pin);
-          return observed.status === "captured" && canonical(observed.checkpoint) === canonical(source.checkpoint);
+          return observed.status === "captured" && canonical(observed.checkpoint) === canonical(expectedBefore);
         };
         let targetState = originalTarget;
         let finalOutput: unknown;
@@ -427,30 +438,49 @@ export async function rehearseScopedTransfer(
           if (next === previous) return discard("replacement.stateful-no-change");
           previous = next;
         }
-        for (const row of stateful.cases) {
-          if (!authority() || !await sourceUnchanged() || !authority()) {
-            return discard("replacement.stateful-source");
+        const expectedDocument = (target: SaveSlice): SaveDocument => ({ ...before.document,
+          slices: expected.map(slice => slice.moduleId === moduleId ? target : slice) });
+        const checkCandidate = async (target: SaveSlice): Promise<boolean> => {
+          const captured = await captureSave(candidate);
+          notices.push(...captured.notices);
+          const encodedState = encodeAbiJson(captured.document);
+          return captured.ok && captured.notices.length === 0 && complete(candidate, captured.document) &&
+            encodedState.ok && new TextEncoder().encode(encodedState.json).byteLength <= 256 * 1024 &&
+            state(captured.document) === state(expectedDocument(target));
+        };
+        const observe: RetainedStatefulObserver = (row, sourceBefore) => runExclusive(candidate, async () => {
+          const fail = (reason: string): RetainedStatefulObservation => ({ ok: false, reason });
+          if (!authority() || !await sourceUnchanged(sourceBefore) || !authority()) {
+            return fail("replacement.stateful-source");
+          }
+          if (retainStateful && (!await checkCandidate(targetState) || !authority())) {
+            return fail("replacement.stateful-state");
           }
           const reply = await callService(candidate, stateful.slotId, JSON.parse(JSON.stringify(row.input)));
           const output = reply.ok ? encodeAbiJson(reply.output) : undefined;
           if (!reply.ok || reply.moduleId !== moduleId || !output?.ok ||
               new TextEncoder().encode(output.json).byteLength > 256 * 1024 ||
               canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
-            return discard("replacement.stateful-output");
+            return fail("replacement.stateful-output");
           }
-          finalOutput = JSON.parse(output.json) as unknown;
-          targetState = { ...originalTarget, payload: row.expectedTargetPayload };
-          const captured = await captureSave(candidate);
-          notices.push(...captured.notices);
-          const expectedNext = { ...before.document,
-            slices: expected.map(slice => slice.moduleId === moduleId ? targetState : slice) };
-          const encodedState = encodeAbiJson(captured.document);
-          if (!captured.ok || captured.notices.length || !complete(candidate, captured.document) ||
-              !encodedState.ok || new TextEncoder().encode(encodedState.json).byteLength > 256 * 1024 ||
-              state(captured.document) !== state(expectedNext) || !authority()) {
-            return discard("replacement.stateful-state");
+          const nextTarget = { ...originalTarget, payload: row.expectedTargetPayload };
+          if (!await checkCandidate(nextTarget) || !authority()) return fail("replacement.stateful-state");
+          if (!await sourceUnchanged(sourceBefore) || !authority()) return fail("replacement.stateful-source");
+          targetState = nextTarget;
+          return { ok: true, target: nextTarget, output: JSON.parse(output.json) as unknown };
+        });
+        if (retainStateful) {
+          if (!authority() || !await sourceUnchanged(source.checkpoint) || !authority()) {
+            return discard("replacement.stateful-source");
           }
-          if (!await sourceUnchanged() || !authority()) return discard("replacement.stateful-source");
+          retainStateful(observe);
+          return { status: "scoped-transfer-matched", review, scope: [...scope],
+            restored: [...transferred.applied].sort(cmp), notices };
+        }
+        for (const row of stateful.cases) {
+          const observed = await observe(row, source.checkpoint);
+          if (!observed.ok) return discard(observed.reason);
+          finalOutput = observed.output;
         }
         return { status: "stateful-handoff-matched", review, scope: [...scope],
           restored: [...transferred.applied].sort(cmp), notices, slotId: stateful.slotId,

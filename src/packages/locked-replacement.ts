@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
-import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type RetainedStatefulObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport } from "../foundations/save.ts";
 import { installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import { encodeAbiJson } from "../foundations/abi.ts";
@@ -89,6 +89,8 @@ export type LockedReplacementCandidate = {
   routeServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RoutedServiceOpen>;
   /** Arm one mutating public request; acknowledge only after verified source commit. */
   routeStatefulCommit(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen>;
+  /** Retain one candidate for 2–16 verified, individually committed requests. */
+  routeStatefulWindow(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -391,10 +393,12 @@ export async function prepareLockedWasmReplacement(
     return { candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
   }
 
-  function routeStatefulCommit(maintenance: ScopedMaintenance, input: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen> {
+  function routeStatefulCommit(maintenance: ScopedMaintenance, input: unknown, expectedSource: unknown, window = false): Promise<RoutedStatefulOpen> {
     const plan = freezeStatefulHandoff(input);
-    const before = freezeScopedCommitBefore(expectedSource);
-    if (plan.cases.length !== 1) throw Error("Stateful transaction route requires exactly one request.");
+    let before = freezeScopedCommitBefore(expectedSource);
+    if (window ? plan.cases.length < 2 : plan.cases.length !== 1) {
+      throw Error(window ? "Stateful window requires 2–16 requests." : "Stateful transaction route requires exactly one request.");
+    }
     if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
     used = true;
     statefulOpening = (async (): Promise<RoutedStatefulOpen> => {
@@ -404,20 +408,26 @@ export async function prepareLockedWasmReplacement(
         transferPin = pinScopedMaintenance(current.composition, maintenance);
         const pin = transferPin;
         if (pin) {
-          const checked = await preflightStatefulRoute(current.composition, candidate.composition,
-            moduleId, maintenance, pin, plan, before);
-          if (!checked.ok) reasons = checked.reasons;
+          const holder: { observe?: RetainedStatefulObserver } = {};
+          const checked = window
+            ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId,
+                maintenance, pin, undefined, undefined, plan, before, observe => { holder.observe = observe; })
+            : await preflightStatefulRoute(current.composition, candidate.composition, moduleId, maintenance, pin, plan, before);
+          const ready = "ok" in checked ? checked.ok : checked.status === "scoped-transfer-matched" && !!holder.observe;
+          if (!ready) reasons = "reasons" in checked ? checked.reasons : reasons;
           else if (!stopRetained && pin.valid()) {
             const identity = candidate.modules.find(row => row.moduleId === moduleId);
             const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
             if (!identity || !contribution) throw Error("Transaction route identity is missing.");
-            const row = plan.cases[0]!;
+            let index = 0;
             const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
             let checkingInput = false;
             removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
               (request): Promise<ServiceReport> => {
                 if (statefulCall || checkingInput) return Promise.resolve(refuse("replacement.route-busy"));
                 if (stopRetained || closed || closing || !pin.valid()) return Promise.resolve(refuse("replacement.route-closed"));
+                const row = plan.cases[index];
+                if (!row) return Promise.resolve(refuse("replacement.route-exhausted"));
                 checkingInput = true;
                 let actual: ReturnType<typeof encodeAbiJson>;
                 try { actual = encodeAbiJson(request); }
@@ -428,23 +438,42 @@ export async function prepareLockedWasmReplacement(
                 // A getter may have released the route while input was encoded.
                 if (stopRetained || closed || closing || !pin.valid()) return Promise.resolve(refuse("replacement.route-closed"));
                 const pending = Promise.resolve().then(async (): Promise<ServiceReport> => {
+                  let continueWindow = false;
                   try {
-                    const trial = await rehearseScopedTransfer(current.composition, candidate.composition,
-                      moduleId, maintenance, pin, undefined, undefined, plan, before);
-                    if (trial.status !== "stateful-handoff-matched") {
-                      return refuse("reasons" in trial ? trial.reasons[0] ?? "replacement.stateful-trial" : "replacement.stateful-trial");
+                    let target: import("../foundations/save.ts").SaveSlice;
+                    let output: unknown;
+                    if (window) {
+                      const observed = await holder.observe!(row, before);
+                      if (!observed.ok) return refuse(observed.reason);
+                      target = observed.target;
+                      output = observed.output;
+                    } else {
+                      const trial = await rehearseScopedTransfer(current.composition, candidate.composition,
+                        moduleId, maintenance, pin, undefined, undefined, plan, before);
+                      if (trial.status !== "stateful-handoff-matched") {
+                        return refuse("reasons" in trial ? trial.reasons[0] ?? "replacement.stateful-trial" : "replacement.stateful-trial");
+                      }
+                      target = trial.finalTarget;
+                      output = trial.finalOutput;
                     }
-                    // No successful response until retirement and independent
-                    // source write verification have both completed.
-                    await retire();
-                    const commit = await commitPinnedScopedTarget(current.composition, maintenance, pin, before, trial.finalTarget);
+                    // The final request preserves R9's retire-before-write
+                    // rule. Intermediate window requests keep only the private
+                    // candidate alive; every acknowledgement is source-verified.
+                    const last = index + 1 === plan.cases.length;
+                    if (last) await retire();
+                    const commit = await commitPinnedScopedTarget(current.composition, maintenance, pin, before, target);
                     if (commit.status !== "committed") return { ...refuse(commit.reason), stateCommit: commit.status };
+                    before = commit.checkpoint;
+                    index += 1;
+                    continueWindow = window && !last;
                     return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
-                      output: trial.finalOutput, stateCommit: "committed",
+                      output, stateCommit: "committed",
                       routedRelease: { version: identity.version, artifactDigest: identity.artifactDigest } };
                   } finally {
-                    stopRetained = true;
-                    await close();
+                    if (!continueWindow) {
+                      stopRetained = true;
+                      await close();
+                    }
                   }
                 }).finally(() => { statefulCall = undefined; });
                 statefulCall = pending;
@@ -453,7 +482,7 @@ export async function prepareLockedWasmReplacement(
             if (removeRoute) {
               keep = true;
               return { status: "armed", lease: Object.freeze({
-                slotId: plan.slotId, modules: candidate.modules, totalRequests: 1, release: releaseStateful,
+                slotId: plan.slotId, modules: candidate.modules, totalRequests: plan.cases.length, release: releaseStateful,
               }) };
             }
           }
@@ -502,7 +531,10 @@ export async function prepareLockedWasmReplacement(
       return { status: "routed", qualification: opened.qualification,
         lease: Object.freeze({ slotId, modules, totalRequests, release }) };
     },
-    routeStatefulCommit,
+    routeStatefulCommit: (maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown) =>
+      routeStatefulCommit(maintenance, plan, expectedSource),
+    routeStatefulWindow: (maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown) =>
+      routeStatefulCommit(maintenance, plan, expectedSource, true),
     async discard(): Promise<void> {
       if (statefulOpening) {
         stopRetained = true;

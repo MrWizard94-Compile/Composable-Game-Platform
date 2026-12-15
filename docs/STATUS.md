@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R9 transaction route candidate:** [ADR 0033](adr/0033-single-request-stateful-route.md) arms one exact mutating public service request under a drained fence. The replacement executes the request, then retires before verified source state commit; no success is acknowledged on rollback, refusal or unresolved recovery. Not permanent stateful cutover.
+**R10 retained stateful window candidate:** [ADR 0034](adr/0034-retained-stateful-window.md) retains one transferred Wasm candidate across 2–16 public requests and independently commits each acknowledged target transition to the fenced source. Failed or canceled suffixes do not undo the acknowledged prefix. Final request retires the candidate before source commit. Not permanent replacement.
+
+**R9 transaction route integrated (CI passed):** [ADR 0033](adr/0033-single-request-stateful-route.md) arms one exact mutating public service request under a drained fence. The replacement executes the request, then retires before verified source state commit; no success is acknowledged on rollback, refusal or unresolved recovery. Not permanent stateful cutover.
 
 **R8 route integrated (CI passed):** [ADR 0032](adr/0032-qualified-scoped-service-routing.md) adds explicit finite read-only public service redirection to an independently qualified exact-lock candidate. Original affected routes stay fenced, independent routes stay live, and verified retirement precedes explicit source resume. Not permanent executable replacement.
 
