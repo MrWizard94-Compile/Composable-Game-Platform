@@ -1320,3 +1320,61 @@ describe("special resource keys", () => {
   });
 });
 
+
+it("raw isolate retirement refunds one guest and permanently denies its old handles", { timeout: 30_000 }, async () => {
+  const backend = createWasmBackend({ host: { maxGuests: 2 } });
+  const foreign = createWasmBackend();
+  const session = backend.open();
+  const unrelated = foreign.open();
+  const idA = "org.example.retire-a";
+  const idB = "org.example.retire-b";
+  const idC = "org.example.retire-c";
+  const wasm = storeGuest(JSON.stringify({ contributions: [{ slotId: "example.counter", id: "state", dispatch: true }] }));
+  const handles = new Map<string, unknown>();
+  const load = (moduleId: string) => session.invoke({ moduleId, hook: "register",
+    implementation: { wasm }, args: [{ contribute(_slot: string, row: { payload: unknown }) {
+      handles.set(moduleId, row.payload);
+    } }] });
+  try {
+    assert.equal((await load(idA)).ok, true);
+    assert.equal((await load(idB)).ok, true);
+    assert.equal(backend.resourceUsage().guests, 2);
+    const before = backend.resourceUsage();
+    assert.equal(await backend.retireGuest(unrelated, idA), "refused");
+    assert.equal(await backend.retireGuest(session, "missing"), "refused");
+    const aHandle = handles.get(idA);
+    const bHandle = handles.get(idB);
+    assert.ok(aHandle && bHandle);
+    const busy = session.callPayload(bHandle, [null]);
+    assert.equal(await backend.retireGuest(session, idA), "refused");
+    assert.equal((await busy).ok, true);
+    const retiring = backend.retireGuest(session, idA);
+    assert.equal((await session.callPayload(aHandle, [null])).ok, false);
+    assert.equal(await retiring, "retired");
+    const after = backend.resourceUsage();
+    assert.equal(after.guests, 1);
+    assert.equal(after.memoryBytes, before.memoryBytes / 2);
+    assert.equal(after.binaryBytes, before.binaryBytes - wasm.byteLength);
+    assert.equal(backend.openSessions(), 1);
+    assert.equal(await backend.retireGuest(session, idA), "already-retired");
+    assert.equal((await load(idA)).ok, false);
+    assert.equal((await session.callPayload(aHandle, [null])).ok, false);
+    assert.equal((await session.callPayload(bHandle, [null])).ok, true);
+    assert.equal((await load(idC)).ok, true);
+    assert.equal(backend.resourceUsage().guests, 2);
+    const lastRetirement = backend.retireGuest(session, idB);
+    const shutdown = session.release();
+    assert.equal(await lastRetirement, "retired");
+    await shutdown;
+    assert.equal(backend.openSessions(), 0);
+    assert.equal(backend.resourceUsage().guests, 0);
+    assert.equal(backend.resourceUsage().memoryBytes, 0);
+    assert.equal(backend.resourceUsage().binaryBytes, 0);
+    assert.equal(await backend.retireGuest(session, idC), "refused");
+  } finally {
+    await session.release();
+    await unrelated.release();
+    await backend.dispose();
+    await foreign.dispose();
+  }
+});

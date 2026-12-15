@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R10 retained stateful window candidate:** [ADR 0034](adr/0034-retained-stateful-window.md) retains one transferred Wasm candidate across 2–16 public requests and independently commits each acknowledged target transition to the fenced source. Failed or canceled suffixes do not undo the acknowledged prefix. Final request retires the candidate before source commit. Not permanent replacement.
+**R11 isolate retirement primitive candidate:** [ADR 0035](adr/0035-selective-isolate-retirement.md) adds an idle raw-session guest retirement boundary, exact per-guest reservation refund after confirmed worker termination, non-restartable tombstones and independent guest continuity. Not wired into composition lifecycle or permanent replacement.
+
+**R10 retained stateful window integrated (CI passed):** [ADR 0034](adr/0034-retained-stateful-window.md) retains one transferred Wasm candidate across 2–16 public requests and independently commits each acknowledged target transition to the fenced source. Failed or canceled suffixes do not undo the acknowledged prefix. Final request retires the candidate before source commit. Not permanent replacement.
 
 **R9 transaction route integrated (CI passed):** [ADR 0033](adr/0033-single-request-stateful-route.md) arms one exact mutating public service request under a drained fence. The replacement executes the request, then retires before verified source state commit; no success is acknowledged on rollback, refusal or unresolved recovery. Not permanent stateful cutover.
 

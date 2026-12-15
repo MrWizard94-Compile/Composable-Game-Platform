@@ -1,6 +1,6 @@
 # ADR 0034 — Retained stateful service window
 
-Status: candidate; fresh CI required. Integrated base `9e166e1f6e476fb29eb018278e934a1a1516f997`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging and main push workflows passed on `40970ad787e82628f27863f8b43ca26f4dcee47f`. Integrated base `9e166e1f6e476fb29eb018278e934a1a1516f997`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The separate `routeStatefulWindow` entry freezes 2–16 ordered independent request/output/target-state cases and a source checkpoint. Under the authentic drained pin, transfer once into one private exact-lock candidate and verify all declared candidate slices. Publish only the bounded mutating slot. Before each admitted request verify the candidate's previously observed state and the independently committed source checkpoint, then run the next frozen case, verify its actual output and all expected candidate slices, and recapture source. The existing scoped source compare-and-commit independently verifies the target write. Only committed output is acknowledged. Source checkpoint advances from the commit result, not the guest or caller.
 

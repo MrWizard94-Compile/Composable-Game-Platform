@@ -106,6 +106,9 @@ export type GuestProcess = {
 
 export type IsolateBackend = ExecutionBackend & {
   dispose(): Promise<void>;
+  /** Internal raw-session primitive. Caller must own an idle session and handle lifecycle hooks.
+   * Never accepts a public composition's guarded session facade. */
+  retireGuest(session: ExecutionSession, moduleId: string): Promise<"retired" | "already-retired" | "refused">;
   /** Drain one composition, or every composition still retained when `sessionId` is omitted. */
   takeLogs(sessionId?: string): string[];
   openSessions(): number;
@@ -118,6 +121,8 @@ type Guest = {
   dead: boolean;
   stopped?: Promise<void>;
   packBytes: number;
+  hold?: Hold;
+  retired?: true;
 };
 
 type GuestAnswer = { ok: true; value: unknown } | { ok: false; error: string };
@@ -476,6 +481,7 @@ export function createIsolateBackend(options: {
   const logs = new Map<string, LogBuffer>();
   const retained: string[] = [];
   const live = new Set<ExecutionSession>();
+  const retirements = new WeakMap<ExecutionSession, (moduleId: string) => ReturnType<IsolateBackend["retireGuest"]>>();
   let serial = 0;
   let messageSerial = 0;
   let disposed = false;
@@ -520,6 +526,10 @@ export function createIsolateBackend(options: {
     configure(policy) {
       applyPolicy(limits, policy, binaryDefault);
     },
+    retireGuest(session, moduleId) {
+      const retire = retirements.get(session);
+      return retire ? retire(moduleId) : Promise.resolve("refused");
+    },
     recognizesPayload: isAbiHandle,
     hasHook(implementation) {
       return wasmBytes(implementation as HookCall["implementation"]) !== undefined;
@@ -559,6 +569,7 @@ export function createIsolateBackend(options: {
       };
       logs.set(session.id, sessionLogs);
       live.add(session);
+      retirements.set(session, retireGuest);
 
       function track<T>(start: () => Promise<T>): Promise<T> {
         pendingWork += 1;
@@ -597,6 +608,23 @@ export function createIsolateBackend(options: {
         return finishing;
       }
 
+      function retireGuest(moduleId: string): ReturnType<IsolateBackend["retireGuest"]> {
+        if (released || pendingWork !== 0) return Promise.resolve("refused");
+        const guest = guests.get(moduleId);
+        if (!guest) return Promise.resolve("refused");
+        if (guest.retired) return Promise.resolve("already-retired");
+        if (!guest.hold?.open) return Promise.resolve("refused");
+        // Reserve the retirement operation synchronously. A concurrent full
+        // release must wait, and the dead tombstone prevents any reload.
+        guest.dead = true;
+        return track(async () => {
+          await stopGuest(guest);
+          refund(guest.hold!);
+          guest.retired = true;
+          return "retired" as const;
+        });
+      }
+
       function release(): Promise<void> {
         if (releasing) return releasing;
         released = true;
@@ -617,6 +645,7 @@ export function createIsolateBackend(options: {
           for (const hold of [...holds]) refund(hold);
           guests.clear();
           live.delete(session);
+          retirements.delete(session);
           retain(session.id);
         })();
         void finishing.then(
@@ -776,7 +805,7 @@ export function createIsolateBackend(options: {
           releasePackCharge();
           return { ok: false, error: error instanceof Error ? error.message : "Could not start the isolate." };
         }
-        const guest: Guest = { worker, dead: false, packBytes: packCharged };
+        const guest: Guest = { worker, dead: false, packBytes: packCharged, hold: reserved };
         packCharged = 0;
         guests.set(moduleId, guest);
         const loaded = await callGuest(

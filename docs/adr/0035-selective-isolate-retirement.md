@@ -1,0 +1,9 @@
+# ADR 0035 — Selective isolate retirement primitive
+
+Status: candidate; fresh CI required. Integrated base `40970ad787e82628f27863f8b43ca26f4dcee47f`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+
+The isolate backend now associates the existing reservation hold with its worker and offers a raw-session identity-bound `retireGuest` primitive. Only a session owned by that backend and idle at admission may retire one existing charged guest. Mark it dead synchronously, track retirement as pending session work, wait for worker termination and refund exactly its reservation once. The tombstone prevents existing handles and subsequent invoke calls from restarting the guest. Full release waits for retirement and refunds remaining reservations without duplication. Independent guests remain admitted. A failed termination leaves the guest dead and charged and can be retried; Node's worker termination promise is no longer replaced by a timeout or rejection treated as successful termination.
+
+This is a backend primitive, not composition-level retirement authorization. It deliberately refuses public guarded session facades and does not execute lifecycle shutdown hooks, update manifests, release composition package leases, or transfer permanent routes. The trusted raw-session owner must arrange quiescence and lifecycle shutdown separately. Next: bind retirement to authenticated host maintenance and graph ownership, then qualify a permanent cutover. No R10 or earlier behavior or CI gate is intentionally weakened.
+
+Regression uses actual Node Wasm workers: foreign and missing identity refusal, busy refusal, immediate old-handle denial, independent worker continuity, exact memory/binary/guest refund, repeated retirement, no reload, reusing released capacity, concurrent full release and final zero ledgers.

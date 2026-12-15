@@ -63,22 +63,10 @@ function nodeProcess(worker: Worker): GuestProcess {
     removeErrorListener(listener) {
       worker.off("error", listener);
     },
-    terminate() {
-      return new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          resolve();
-        };
-        worker.once("exit", finish);
-        try {
-          Promise.resolve(worker.terminate()).then(finish, finish);
-        } catch {
-          finish();
-        }
-        setTimeout(finish, 2000);
-      });
+    async terminate() {
+      // Node's termination promise resolves on worker exit. Never substitute
+      // a timeout or a rejected termination for verified resource retirement.
+      await worker.terminate();
     },
   };
 }
