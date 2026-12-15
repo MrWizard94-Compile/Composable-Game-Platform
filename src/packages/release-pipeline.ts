@@ -425,8 +425,14 @@ export async function buildReleasePackage(
     }
     renameSync(releaseTemp, release);
     releasePublished = true;
+    // Darwin can refuse to rename a directory whose own write bit is
+    // cleared, even with a writable parent. Keep the validated contents
+    // frozen; permit only the private root move, then seal the published
+    // root synchronously before the summary or success is exposed.
+    chmodSync(stagingTemp, 0o700);
     renameSync(stagingTemp, staging);
     stagingPublished = true;
+    chmodSync(staging, 0o555);
 
     summaryTempDirectory = mkdtempSync(join(dirname(summaryPath), ".cgp-summary-"));
     const summaryTemp = join(summaryTempDirectory, "summary.json");
