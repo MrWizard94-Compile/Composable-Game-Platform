@@ -3,7 +3,7 @@ import { analyzeModuleImpact } from "./impact.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
-type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
+type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -28,7 +28,8 @@ function live(result: CompositionResult): boolean {
  */
 export function admitScopedOperation(result: CompositionResult, slotId?: string): (() => void) | undefined {
   const state = ledger(result);
-  if (state.fence && (slotId === undefined || state.fence.slots.has(slotId))) return undefined;
+  if (state.fence && (slotId === undefined || state.fence.slots.has(slotId) ||
+      (state.fence.unresolved && !state.fence.matchesGraph()))) return undefined;
   let settle!: () => void;
   const operation: Operation = { slotId, settled: new Promise<void>(resolve => { settle = resolve; }) };
   state.operations.add(operation);
@@ -107,7 +108,7 @@ export type ScopedMaintenance = {
   readonly slots: readonly string[];
   /** Pending on timeout; the fence remains held until explicitly resumed. */
   drain(timeoutMs?: number): Promise<ScopedDrainReport>;
-  /** Resume or abandon maintenance; refused during capture, while pinned, or for stale handles. */
+  /** Resume or abandon maintenance; refused during scoped I/O, while pinned, unresolved, or invalid. */
   resume(): boolean;
 };
 
@@ -121,7 +122,7 @@ export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMa
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.pin || owned.fence.capturing || !owned.fence.matchesGraph() ||
+      owned.fence.pin || owned.fence.capturing || owned.fence.unresolved || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const pin: ScopedMaintenancePin = Object.freeze({
@@ -144,7 +145,7 @@ export function admitScopedCapture(result: CompositionResult, handle: ScopedMain
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.capturing || owned.fence.pin !== pin || !owned.fence.matchesGraph() ||
+      owned.fence.capturing || owned.fence.unresolved || owned.fence.pin !== pin || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const modules: ReadonlySet<string> = new Set(fence.modules);
@@ -159,6 +160,9 @@ export function admitScopedCapture(result: CompositionResult, handle: ScopedMain
     expected,
     valid: () => state.fence === fence && fence.capturing && state.operations.has(operation) &&
       live(result) && fence.pin === pin && fence.matchesGraph(),
+    markUnresolved: () => {
+      if (state.fence === fence && state.operations.has(operation)) fence.unresolved = true;
+    },
     release: () => {
       if (!state.operations.delete(operation)) return;
       fence.capturing = false;
@@ -202,7 +206,7 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
   const fence: Fence = { slots, modules, capturing: false, matchesGraph: graphWitness(result) };
   state.fence = fence;
   const owns = () => state.fence === fence;
-  const valid = () => owns() && live(result) && fence.matchesGraph();
+  const valid = () => owns() && live(result) && !fence.unresolved && fence.matchesGraph();
   const pending = () => [...state.operations].filter(op => affected(op, fence));
 
   const handle: ScopedMaintenance = Object.freeze({
@@ -229,7 +233,7 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
       return { status: remaining === 0 ? "drained" : "pending", pending: remaining };
     },
     resume(): boolean {
-      if (!owns() || fence.capturing || fence.pin) return false;
+      if (!valid() || fence.capturing || fence.pin) return false;
       delete state.fence;
       return true;
     },

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
-import type { CaptureReport } from "../foundations/save.ts";
+import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport } from "../foundations/save.ts";
 import { pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
 import { validateProfile } from "../foundations/profile.ts";
@@ -35,6 +35,8 @@ export type LockedReplacementReport = {
   /** Present only after an explicit matched-workload comparison. Null means R2 refused before the trial. */
   trial?: ReplacementTrialReport | null;
   replicaAfter?: ResourceUsage;
+  /** Explicit commit only. Null means the trial did not qualify; never infer a commit from result. */
+  commit?: ScopedTargetCommitReport | null;
 };
 export type RetainedServiceReply =
   | { status: "delivered"; index: number; output: unknown }
@@ -68,6 +70,8 @@ export type LockedReplacementCandidate = {
   rehearseServiceHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport>;
   /** Rehearse bounded state changes on a disposable candidate; never commit to source. */
   rehearseStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport>;
+  /** Qualify and retire a candidate, then compare-and-commit its target state to the original source. */
+  commitStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<LockedReplacementReport>;
   /** Qualify, then retain one private route for a second frozen, finite workload. */
   retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
@@ -209,24 +213,32 @@ export async function prepareLockedWasmReplacement(
     return closing;
   }
 
-  function run(checkpoint: CaptureReport | undefined, frozen?: FrozenTrial, migration?: { plan: unknown }, maintenance?: ScopedMaintenance, handoff?: ServiceHandoffPlan, stateful?: StatefulHandoffPlan): Promise<LockedReplacementReport> {
+  function run(checkpoint: CaptureReport | undefined, frozen?: FrozenTrial, migration?: { plan: unknown }, maintenance?: ScopedMaintenance, handoff?: ServiceHandoffPlan, stateful?: StatefulHandoffPlan, expectedSource?: ScopedCheckpoint): Promise<LockedReplacementReport> {
     if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
     used = true;
     rehearsal = (async () => {
       const candidateBefore = selectedBackend.resourceUsage();
       let result: ReplacementRehearsal;
       let trial: ReplacementTrialReport | null = null;
+      let commit: ScopedTargetCommitReport | null = null;
       try {
         if (maintenance) {
           transferPin = pinScopedMaintenance(current.composition, maintenance);
           result = transferPin
-            ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId, maintenance, transferPin, handoff, undefined, stateful)
+            ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId, maintenance, transferPin, handoff, undefined, stateful, expectedSource)
             : { status: "refused", reasons: ["replacement.scoped-source"] };
         } else {
           if (!checkpoint) throw Error("Replacement checkpoint is required.");
           result = migration
             ? await rehearseMigratedReplacement(current.composition, candidate.composition, moduleId, checkpoint, migration.plan)
             : await rehearseIsolatedReplacement(current.composition, candidate.composition, moduleId, checkpoint);
+        }
+        if (expectedSource && maintenance && transferPin && result.status === "stateful-handoff-matched") {
+          // Retirement is independently verified before any source write.
+          // close() later releases the pin, not the caller's maintenance fence.
+          await retire();
+          commit = await commitPinnedScopedTarget(current.composition, maintenance, transferPin,
+            expectedSource, result.finalTarget);
         }
         if (frozen && result.status === "checkpoint-matched") {
           // Reopen the exact old lock; no hooks or trial calls on the live parent.
@@ -242,6 +254,7 @@ export async function prepareLockedWasmReplacement(
         result, currentModules: current.modules, candidateModules: candidate.modules,
         candidateBefore, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true,
         ...(frozen ? { trial, ...(replicaBackend ? { replicaAfter: replicaBackend.resourceUsage() } : {}) } : {}),
+        ...(expectedSource ? { commit } : {}),
       };
     })();
     return rehearsal;
@@ -338,6 +351,11 @@ export async function prepareLockedWasmReplacement(
     rehearseStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport> {
       const frozen = freezeStatefulHandoff(plan);
       return run(undefined, undefined, undefined, maintenance, undefined, frozen);
+    },
+    commitStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<LockedReplacementReport> {
+      const frozen = freezeStatefulHandoff(plan);
+      const before = freezeScopedCommitBefore(expectedSource);
+      return run(undefined, undefined, undefined, maintenance, undefined, frozen, before);
     },
     retainServiceHandoff: retainService,
     async discard(): Promise<void> {

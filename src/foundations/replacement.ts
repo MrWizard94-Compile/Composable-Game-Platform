@@ -3,7 +3,7 @@ import { backendOf, runExclusive, sessionOf, type CompositionResult, type Resolv
 import { inProcessBackend } from "./backend.ts";
 import { encodeAbiJson } from "./abi.ts";
 import { freezeMigration, migrateCheckpoint, type StateMigrationPlan, type MigrationEvidence } from "./state-migration.ts";
-import { captureSave, capturePinnedScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice, type SaveSlice } from "./save.ts";
+import { captureSave, capturePinnedScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice, type SaveSlice, type ScopedCheckpoint } from "./save.ts";
 import type { ScopedMaintenance, ScopedMaintenancePin } from "./scoped-maintenance.ts";
 import { callService } from "./dispatch.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
@@ -308,6 +308,7 @@ export async function rehearseScopedTransfer(
   pin: ScopedMaintenancePin, handoff?: ServiceHandoffPlan,
   retain?: (observer: RetainedServiceObserver) => void,
   stateful?: StatefulHandoffPlan,
+  expectedSource?: ScopedCheckpoint,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -331,6 +332,9 @@ export async function rehearseScopedTransfer(
     const source = await capturePinnedScopedCheckpoint(current, maintenance, pin);
     if (source.status !== "captured" || canonical(source.checkpoint.modules) !== canonical(scope)) {
       return refuse("replacement.scoped-source");
+    }
+    if (expectedSource && canonical(source.checkpoint) !== canonical(expectedSource)) {
+      return refuse("replacement.stateful-source-precondition");
     }
     // Capture the fresh candidate's entire declared state as an independent
     // witness for slices that must not receive import hooks.

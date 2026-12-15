@@ -52,6 +52,12 @@ export type ScopedCheckpointReport =
   | { status: "captured"; checkpoint: ScopedCheckpoint; notices: [] }
   | { status: "refused" | "failed"; notices: SaveNotice[] };
 
+/** Internal source state-write result; unresolved requires retirement, not resume. */
+export type ScopedTargetCommitReport =
+  | { status: "committed"; checkpoint: ScopedCheckpoint }
+  | { status: "rolled-back"; checkpoint: ScopedCheckpoint; reason: string }
+  | { status: "refused" | "unresolved"; reason: string };
+
 export type RestoreReport = {
   ok: boolean;
   applied: string[];
@@ -197,6 +203,111 @@ async function captureScoped(
     }, "capture");
   } catch {
     return { status: "failed", notices: [notice("error", "save.maintenance", "Scoped capture did not complete.")] };
+  } finally { lease.release(); }
+}
+
+/** Freeze an independently supplied precondition before admission. Actual scope
+ * and identity are compared against an authentic checkpoint before writing. */
+export function freezeScopedCommitBefore(input: unknown): ScopedCheckpoint {
+  const encoded = encodeAbiJson(input);
+  if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) {
+    throw Error("Scoped commit requires a bounded source checkpoint.");
+  }
+  const value: unknown = JSON.parse(encoded.json);
+  const exact = (row: unknown, keys: string[]): row is Record<string, unknown> =>
+    row !== null && typeof row === "object" && !Array.isArray(row) &&
+    Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key));
+  if (!exact(value, ["kind", "foundationsApi", "profileName", "fingerprint", "modules", "slices"]) ||
+      value.kind !== "scoped-checkpoint/1" || typeof value.foundationsApi !== "string" ||
+      typeof value.profileName !== "string" || typeof value.fingerprint !== "string" ||
+      !Array.isArray(value.modules) || !value.modules.every(id => typeof id === "string") ||
+      !Array.isArray(value.slices) || !value.slices.every(row =>
+        exact(row, ["moduleId", "version", "payload"]) &&
+        typeof row.moduleId === "string" && typeof row.version === "string")) {
+    throw Error("Scoped commit requires an exact source checkpoint.");
+  }
+  return value as ScopedCheckpoint;
+}
+
+function sameCheckpoint(a: ScopedCheckpoint, b: ScopedCheckpoint): boolean {
+  return JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+}
+
+/** Private host primitive. The adapter supplies a retired, qualified candidate's
+ * matching target slice and independent source checkpoint. No general public
+ * restore admission, arbitrary module subset, or route installation. */
+export async function commitPinnedScopedTarget(
+  result: CompositionResult, maintenance: ScopedMaintenance, pin: ScopedMaintenancePin,
+  expectedBefore: ScopedCheckpoint, next: SaveSlice,
+): Promise<ScopedTargetCommitReport> {
+  const refuse = (reason: string): ScopedTargetCommitReport => ({ status: "refused", reason });
+  let before: ScopedCheckpoint;
+  let target: SaveSlice;
+  try {
+    before = freezeScopedCommitBefore(expectedBefore);
+    const encoded = encodeAbiJson(next);
+    if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) return refuse("commit.target");
+    target = JSON.parse(encoded.json) as SaveSlice;
+    if (!target || Object.keys(target).sort().join(",") !== "moduleId,payload,version" ||
+        typeof target.moduleId !== "string" || typeof target.version !== "string") return refuse("commit.target");
+  } catch { return refuse("commit.plan"); }
+  if (!pin.valid()) return refuse("commit.authority");
+  const lease = admitScopedCapture(result, maintenance, pin);
+  if (!lease) return refuse("commit.authority");
+  let attempted = false;
+  const unresolved = (reason: string): ScopedTargetCommitReport => {
+    lease.markUnresolved();
+    return { status: "unresolved", reason };
+  };
+  try {
+    return await runExclusive(result, async (): Promise<ScopedTargetCommitReport> => {
+      const observe = async (): Promise<ScopedCheckpoint | undefined> => {
+        if (!lease.valid()) return undefined;
+        const captured = await captureBody(result, lease);
+        if (!lease.valid() || !captured.ok || captured.notices.length ||
+            captured.document.slices.length !== lease.expected.length ||
+            lease.expected.some(row => captured.document.slices.filter(slice =>
+              slice.moduleId === row.moduleId && slice.version === row.version).length !== 1)) return undefined;
+        try { return freezeScopedCommitBefore({ kind: "scoped-checkpoint/1",
+          ...captured.document, modules: [...lease.modules].sort() }); }
+        catch { return undefined; }
+      };
+      const actual = await observe();
+      if (!actual || !sameCheckpoint(actual, before)) return refuse("commit.precondition");
+      const prior = actual.slices.find(row => row.moduleId === target.moduleId);
+      if (!prior || prior.version !== target.version ||
+          JSON.stringify(sortKeys(prior.payload)) === JSON.stringify(sortKeys(target.payload))) return refuse("commit.target");
+      const implementation = moduleImplementation(result, target.moduleId);
+      if (!backendOf(result).hasHook(implementation, "importState")) return refuse("commit.no-import");
+      const expectedAfter: ScopedCheckpoint = { ...actual,
+        slices: actual.slices.map(row => row.moduleId === target.moduleId ? target : row) };
+      try { freezeScopedCommitBefore(expectedAfter); } catch { return refuse("commit.target"); }
+      const write = async (payload: unknown): Promise<boolean> => {
+        if (!lease.valid()) return false;
+        try {
+          const imported = await runInSaveZone(result, () => invokeAdmittedHook(result, {
+            moduleId: target.moduleId, hook: "importState", implementation: implementation as HookCall["implementation"],
+            args: [life(result, target.moduleId), JSON.parse(JSON.stringify(payload))],
+          }));
+          return imported.ok && lease.valid();
+        } catch { return false; }
+      };
+      if (!lease.valid()) return refuse("commit.authority");
+      attempted = true;
+      const written = await write(target.payload);
+      const after = written ? await observe() : undefined;
+      if (after && sameCheckpoint(after, expectedAfter)) return { status: "committed", checkpoint: after };
+      // Compensate only the attempted target, then verify the whole affected
+      // checkpoint. Never import an unrelated slice to manufacture a match.
+      const restored = await write(prior.payload);
+      const recovered = restored ? await observe() : undefined;
+      if (recovered && sameCheckpoint(recovered, actual)) {
+        return { status: "rolled-back", checkpoint: recovered, reason: "commit.write-unverified" };
+      }
+      return unresolved("commit.recovery-unverified");
+    }, "restore");
+  } catch {
+    return attempted ? unresolved("commit.recovery-unverified") : refuse("commit.precondition");
   } finally { lease.release(); }
 }
 

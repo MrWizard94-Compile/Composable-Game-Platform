@@ -605,3 +605,60 @@ test("stateful scoped trial verifies each target transition and retires without 
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }
 });
+
+test("explicit stateful handoff commits only the verified target after candidate retirement", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-scoped-commit-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const next = await selection("1.4.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      assert.equal((await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      })).ok, true);
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        const before = await captureScopedCheckpoint(current.composition, fence);
+        if (before.status !== "captured") assert.fail(JSON.stringify(before));
+        const plan = { slotId: slot, cases: [{ input: null, expected: { count: 8 }, expectedTargetPayload: { count: 8 } }] };
+        const stale = { ...before.checkpoint, slices: before.checkpoint.slices.map(row => ({ ...row, payload: { count: 6 } })) };
+        const rejected = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const report = await rejected.commitStatefulHandoff(fence, plan, stale);
+          assert.equal(report.result.status, "refused");
+          assert.equal(report.commit, null);
+          assert.deepEqual(await captureScopedCheckpoint(current.composition, fence), before);
+        } finally { await rejected.discard(); }
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const pending = candidate.commitStatefulHandoff(fence, plan, before.checkpoint);
+          assert.equal(fence.resume(), false);
+          plan.cases[0]!.expectedTargetPayload.count = -1;
+          await read(current, otherSlot, 19);
+          const report = await pending;
+          assert.equal(report.result.status, "stateful-handoff-matched", JSON.stringify(report));
+          assert.equal(report.commit?.status, "committed", JSON.stringify(report));
+          assert.equal(report.candidateLeaseReleased, true);
+          assert.equal(report.candidateAfter.guests, 0);
+          assert.equal(report.candidateAfter.memoryBytes, 0);
+          assert.equal(report.candidateAfter.binaryBytes, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          const after = await captureScopedCheckpoint(current.composition, fence);
+          assert.equal(after.status, "captured");
+          if (after.status !== "captured") assert.fail(JSON.stringify(after));
+          assert.deepEqual(after.checkpoint.slices, [{ moduleId: target, version: "1.0.0", payload: { count: 8 } }]);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+        } finally { await candidate.discard(); }
+      } finally { assert.equal(fence.resume(), true); }
+      await read(current, slot, 8);
+      await read(current, otherSlot, 19);
+      assert.equal(current.modules.find(row => row.moduleId === target)?.version, "1.0.0");
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});

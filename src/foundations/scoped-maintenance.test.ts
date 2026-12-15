@@ -3,8 +3,8 @@ import test from "node:test";
 import { compose, sessionOf, type ModulePackage } from "./host.ts";
 import { IN_PROCESS_POLICY } from "./backend.ts";
 import { callService, publish, runPipeline } from "./dispatch.ts";
-import { captureSave, captureScopedCheckpoint, restoreSave } from "./save.ts";
-import { admitScopedStep, beginScopedMaintenance } from "./scoped-maintenance.ts";
+import { captureSave, captureScopedCheckpoint, commitPinnedScopedTarget, restoreSave } from "./save.ts";
+import { admitScopedStep, beginScopedMaintenance, pinScopedMaintenance } from "./scoped-maintenance.ts";
 
 const owner = "org.example.owner";
 const target = "org.example.target";
@@ -322,4 +322,68 @@ test("scoped capture refuses graph changes, loses authority on shutdown, and nev
     assert.equal("checkpoint" in lost, false);
     assert.equal(last.resume(), false);
   } finally { f.saveProceed.release(); await f.result.shutdown(); }
+});
+
+test("private scoped write verifies compensation and latches unresolved recovery", { timeout: 5000 }, async () => {
+  for (const mode of ["commit", "rollback", "unresolved"] as const) {
+    let value = 7;
+    let writes = 0;
+    let unaffectedExports = 0;
+    const result = await compose([
+      { manifest: manifest(owner, { exposesSlots: [exposed(ask, "service")] }) },
+      { manifest: manifest(target, { connectsTo: [connect(ask)], save: { version: "1.0.0" } }),
+        implementation: {
+          register(ctx) { ctx.contribute(ask, { id: "value", payload: () => value }); },
+          exportState() { return { value }; },
+          importState(_ctx, payload) {
+            writes++;
+            if (mode === "unresolved" && writes === 2) return;
+            value = (payload as { value: number }).value;
+            if (mode !== "commit" && writes === 1) throw Error("controlled write failure");
+          },
+        } },
+      { manifest: manifest(isolatedOwner, { exposesSlots: [exposed(other, "service", { mutates: false })] }) },
+      { manifest: manifest(independent, { connectsTo: [connect(other)], save: { version: "1.0.0" } }),
+        implementation: {
+          register(ctx) { ctx.contribute(other, { id: "other", payload: () => 19 }); },
+          exportState() { unaffectedExports++; return { value: 19 }; }, importState() { assert.fail("unrelated import"); },
+        } },
+    ], { policy: IN_PROCESS_POLICY });
+    try {
+      assert.equal(result.ok, true);
+      const fence = beginScopedMaintenance(result, [target]);
+      const before = await captureScopedCheckpoint(result, fence);
+      if (before.status !== "captured") assert.fail(JSON.stringify(before));
+      const pin = pinScopedMaintenance(result, fence);
+      assert.ok(pin);
+      const next = { moduleId: target, version: "1.0.0", payload: { value: 9 } };
+      try {
+        const stale = { ...before.checkpoint, slices: [{ ...next, payload: { value: 0 } }] };
+        assert.deepEqual(await commitPinnedScopedTarget(result, fence, pin, stale, next),
+          { status: "refused", reason: "commit.precondition" });
+        assert.deepEqual(await commitPinnedScopedTarget(result, { ...fence }, pin, before.checkpoint, next),
+          { status: "refused", reason: "commit.authority" });
+        assert.equal(writes, 0);
+        assert.equal(fence.resume(), false);
+        const report = await commitPinnedScopedTarget(result, fence, pin, before.checkpoint, next);
+        assert.equal(report.status, mode === "commit" ? "committed" : mode === "rollback" ? "rolled-back" : "unresolved");
+        assert.equal(value, mode === "rollback" ? 7 : 9);
+        assert.equal(writes, mode === "commit" ? 1 : 2);
+        assert.equal(unaffectedExports, 0);
+        assert.equal((await callService(result, ask, null)).ok, false);
+        assert.equal((await callService(result, other, null)).output, 19);
+      } finally { pin.release(); }
+      if (mode === "unresolved") {
+        assert.equal(fence.resume(), false);
+        assert.equal((await fence.drain(0)).status, "inactive");
+        assert.equal(pinScopedMaintenance(result, fence), undefined);
+        assert.equal((await captureScopedCheckpoint(result, fence)).status, "refused");
+        assert.equal((await callService(result, ask, null)).ok, false);
+        assert.equal((await callService(result, other, null)).output, 19);
+      } else {
+        assert.equal(fence.resume(), true);
+        assert.equal((await callService(result, ask, null)).output, mode === "commit" ? 9 : 7);
+      }
+    } finally { await result.shutdown(); }
+  }
 });
