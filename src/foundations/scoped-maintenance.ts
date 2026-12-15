@@ -1,9 +1,11 @@
 import type { CompositionResult } from "./host.ts";
+import type { ServiceReport } from "./dispatch.ts";
 import { analyzeModuleImpact } from "./impact.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
-type Fence = { slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
+type ScopedServiceRoute = { slotId: string; invoke(input: unknown): Promise<ServiceReport> };
+type Fence = { route?: ScopedServiceRoute; slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -129,12 +131,42 @@ export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMa
     valid: () => state.fence === fence && fence.pin === pin && live(result) && fence.matchesGraph(),
     release: () => {
       if (fence.pin !== pin) return;
-      if (fence.capturing) throw Error("Cannot release maintenance pin during capture.");
+      if (fence.capturing || fence.route) throw Error("Cannot release maintenance pin during scoped I/O or routing.");
       delete fence.pin;
     },
   });
   fence.pin = pin;
   return pin;
+}
+
+/** Internal, single-route publication under the authentic drained fence pin.
+ * The adapter owns the independently qualified candidate and its retirement.
+ * No general dispatch bypass, graph mutation, or public installation API. */
+export function installScopedServiceRoute(
+  result: CompositionResult, handle: ScopedMaintenance, pin: ScopedMaintenancePin,
+  slotId: string, invoke: ScopedServiceRoute["invoke"],
+): (() => void) | undefined {
+  const state = ledgers.get(result);
+  const owned = handles.get(handle);
+  if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
+      owned.fence.pin !== pin || owned.fence.capturing || owned.fence.unresolved ||
+      owned.fence.route || !pin.valid() || !owned.fence.slots.has(slotId) ||
+      [...state.operations].some(op => affected(op, owned.fence))) return undefined;
+  const slot = result.slots.find(row => row.slotId === slotId);
+  if (slot?.kind !== "service" || slot.status !== "ok" || slot.mutates !== false) return undefined;
+  const fence = owned.fence;
+  const route = { slotId, invoke };
+  fence.route = route;
+  return () => { if (fence.route === route) delete fence.route; };
+}
+
+/** Only a normal external service entry may use the published route.
+ * An invalid witness still leaves the original slot fenced. */
+export function scopedServiceRoute(result: CompositionResult, slotId: string): ScopedServiceRoute | undefined {
+  const fence = ledgers.get(result)?.fence;
+  if (!fence || fence.route?.slotId !== slotId || fence.unresolved || !fence.pin?.valid() ||
+      inLane(result) || inSaveZone(result) || inDirectMutation(result)) return undefined;
+  return fence.route;
 }
 
 /** Internal capture admission. Neither a copied handle nor a caller-provided

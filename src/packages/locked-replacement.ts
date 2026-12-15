@@ -3,7 +3,9 @@ import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
 import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport } from "../foundations/save.ts";
-import { pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
+import { installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
+import { encodeAbiJson } from "../foundations/abi.ts";
+import type { ServiceReport } from "../foundations/dispatch.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
 import { validateProfile } from "../foundations/profile.ts";
 import { projectLockModules, validateProjectLock } from "./project-lock.ts";
@@ -56,6 +58,11 @@ export type RetainedServiceOpen =
   | { status: "retained"; qualification: Extract<ReplacementRehearsal, { status: "service-handoff-matched" }>; lease: RetainedServiceLease }
   | { status: "not-retained"; result: ReplacementRehearsal; candidateAfter: ResourceUsage; candidateLeaseReleased: true };
 
+export type RoutedServiceOpen =
+  | { status: "routed"; qualification: Extract<ReplacementRehearsal, { status: "service-handoff-matched" }>;
+      lease: Readonly<Omit<RetainedServiceLease, "next">> }
+  | Extract<RetainedServiceOpen, { status: "not-retained" }>;
+
 export type LockedReplacementCandidate = {
   readonly modules: readonly ProjectActivationModuleIdentity[];
   /** Rehearse once, then retire the candidate even on refusal. */
@@ -74,6 +81,8 @@ export type LockedReplacementCandidate = {
   commitStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<LockedReplacementReport>;
   /** Qualify, then retain one private route for a second frozen, finite workload. */
   retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
+  /** Publish one qualified read-only route at the original public service entry, for a frozen workload. */
+  routeServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RoutedServiceOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -187,6 +196,7 @@ export async function prepareLockedWasmReplacement(
   let closing: Promise<void> | undefined;
   let closed = false;
   let transferPin: ScopedMaintenancePin | undefined;
+  let removeRoute: (() => void) | undefined;
   let replica: ProjectActivation | undefined;
   let replicaBackend: WasmBackend | undefined;
 
@@ -198,6 +208,8 @@ export async function prepareLockedWasmReplacement(
   function close(): Promise<void> {
     if (closed) return Promise.resolve();
     if (closing) return closing;
+    removeRoute?.();
+    removeRoute = undefined;
     closing = (async () => {
       const failures: unknown[] = [];
       if (retireReplica) {
@@ -270,7 +282,7 @@ export async function prepareLockedWasmReplacement(
     return { candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
   }
 
-  function retainService(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen> {
+  function retainService(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown, routed = false): Promise<RetainedServiceOpen> {
     const plan = freezeServiceHandoff(qualification);
     const workload = freezeServiceHandoff(requests);
     if (plan.slotId !== workload.slotId) throw Error("Retained service workload must use the qualified slot.");
@@ -315,6 +327,32 @@ export async function prepareLockedWasmReplacement(
             },
             release: releaseRetained,
           });
+          if (routed) {
+            const identity = candidate.modules.find(row => row.moduleId === moduleId);
+            const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
+            if (!identity || !contribution) throw Error("Qualified route identity is missing.");
+            const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
+            removeRoute = installScopedServiceRoute(current.composition, maintenance, transferPin, plan.slotId,
+              async (input): Promise<ServiceReport> => {
+                if (stopRetained || closed || closing) return refuse("replacement.route-closed");
+                if (retainedCall) return refuse("replacement.route-busy");
+                const row = workload.cases[index];
+                if (!row) return refuse("replacement.route-exhausted");
+                const actual = encodeAbiJson(input);
+                // Exact JSON byte equality, including object key order. Dispatch
+                // uses the frozen independent input, never caller-owned objects.
+                if (!actual.ok || actual.json !== JSON.stringify(row.input)) return refuse("replacement.route-input");
+                const delivered = await lease.next();
+                if (delivered.status !== "delivered") return refuse(delivered.reason);
+                return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
+                  output: delivered.output, routedRelease: { version: identity.version, artifactDigest: identity.artifactDigest } };
+              });
+            if (!removeRoute) {
+              return { status: "not-retained", result: { status: "discard-candidate",
+                reasons: ["replacement.route-authority"], notices: result.notices },
+                candidateAfter: await close().then(() => selectedBackend.resourceUsage()), candidateLeaseReleased: true };
+            }
+          }
           keep = true;
           return { status: "retained", qualification: result, lease };
         }
@@ -358,6 +396,13 @@ export async function prepareLockedWasmReplacement(
       return run(undefined, undefined, undefined, maintenance, undefined, frozen, before);
     },
     retainServiceHandoff: retainService,
+    async routeServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RoutedServiceOpen> {
+      const opened = await retainService(maintenance, qualification, requests, true);
+      if (opened.status !== "retained") return opened;
+      const { slotId, modules, totalRequests, release } = opened.lease;
+      return { status: "routed", qualification: opened.qualification,
+        lease: Object.freeze({ slotId, modules, totalRequests, release }) };
+    },
     async discard(): Promise<void> {
       if (retaining) {
         stopRetained = true;

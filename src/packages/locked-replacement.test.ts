@@ -752,3 +752,81 @@ test("real Wasm source import faults distinguish verified rollback from unresolv
     }
   } finally { removeOwnedTree(root); }
 });
+
+test("qualified read-only executable route handles public dispatch without original fallback", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-routed-service-"));
+  try {
+    const { store, selection } = await setup(root, true);
+    const original = await selection("1.0.0");
+    const next = await selection("1.1.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      assert.equal((await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      })).ok, true);
+      const before = await captureSave(current.composition);
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        const qualification = { slotId: slot, cases: [{ input: null, expected: { count: 7 } }] };
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const workload = { slotId: slot, cases: [
+            { input: { request: 1 }, expected: { count: 7 } },
+            { input: { request: 2 }, expected: { count: 7 } },
+          ] };
+          const opening = candidate.routeServiceHandoff(fence, qualification, workload);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+          workload.cases[0]!.expected.count = -1;
+          const opened = await opening;
+          if (opened.status !== "routed") assert.fail(JSON.stringify(opened));
+          assert.equal(Object.hasOwn(opened.lease, "next"), false);
+          assert.equal(fence.resume(), false);
+          assert.equal((await callService(current.composition, slot, { request: 0 })).reason, "replacement.route-input");
+          const pending = callService(current.composition, slot, { request: 1 });
+          assert.equal((await callService(current.composition, slot, { request: 2 })).reason, "replacement.route-busy");
+          const first = await pending;
+          assert.equal(first.ok, true, JSON.stringify(first));
+          assert.deepEqual(first.output, { count: 7 });
+          assert.deepEqual(first.routedRelease, { version: "1.1.0",
+            artifactDigest: next.lock.modules.find(row => row.moduleId === target)?.artifactDigest });
+          assert.equal(first.moduleId, target);
+          const independent = await callService(current.composition, otherSlot, null);
+          assert.deepEqual(independent.output, { count: 19 });
+          assert.equal(independent.routedRelease, undefined);
+          const second = callService(current.composition, slot, { request: 2 });
+          const releasing = opened.lease.release();
+          assert.equal((await callService(current.composition, slot, { request: 2 })).ok, false);
+          assert.equal(fence.resume(), false);
+          assert.equal((await second).ok, true);
+          const retired = await releasing;
+          assert.equal(retired.candidateAfter.guests, 0);
+          assert.equal(retired.candidateAfter.memoryBytes, 0);
+          assert.equal(retired.candidateAfter.binaryBytes, 0);
+          assert.equal(retired.candidateLeaseReleased, true);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+        } finally { await candidate.discard(); }
+        const bad = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const opened = await bad.routeServiceHandoff(fence, qualification, {
+            slotId: slot, cases: [{ input: null, expected: { count: -1 } }],
+          });
+          if (opened.status !== "routed") assert.fail(JSON.stringify(opened));
+          assert.equal((await callService(current.composition, slot, null)).reason, "replacement.handoff-output");
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          await read(current, otherSlot, 19);
+        } finally { await bad.discard(); }
+      } finally { assert.equal(fence.resume(), true); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      const resumed = await callService(current.composition, slot, null);
+      assert.deepEqual(resumed.output, { count: 7 });
+      assert.equal(resumed.routedRelease, undefined);
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});

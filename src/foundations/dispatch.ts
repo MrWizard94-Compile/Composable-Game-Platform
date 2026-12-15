@@ -1,7 +1,7 @@
 import type { CompositionResult, ContributionRecord } from "./host.ts";
 import { callAdmittedPayload, contributionsFor, laneKindOf, noteDirectMutation, runExclusive } from "./host.ts";
 import { runInSaveZone, inDirectMutation, inLane, runInDirectMutation } from "./save-zone.ts";
-import { admitScopedOperation, MAINTENANCE_REASON } from "./scoped-maintenance.ts";
+import { admitScopedOperation, MAINTENANCE_REASON, scopedServiceRoute } from "./scoped-maintenance.ts";
 
 /**
  * Caller-initiated execution for three slot kinds.
@@ -68,6 +68,8 @@ export type ServiceReport = {
   output?: unknown;
   contributionId?: string;
   moduleId?: string;
+  /** Exact executable identity when an explicitly qualified scoped route delivered the call. */
+  routedRelease?: { version: string; artifactDigest: string };
   code?: Exclude<DispatchCode, "dispatch.undefined">;
   message?: string;
   reason?: string;
@@ -211,6 +213,11 @@ async function runPipelineAdmitted(result: CompositionResult, slotId: string, in
 }
 
 export async function callService(result: CompositionResult, slotId: string, input: unknown): Promise<ServiceReport> {
+  const route = scopedServiceRoute(result, slotId);
+  if (route) {
+    try { return await route.invoke(input); }
+    catch (error) { return { ok: false, slotId, code: "dispatch.threw", message: thrownMessage(error) }; }
+  }
   const release = admitScopedOperation(result, slotId);
   if (!release) return { ok: false, slotId, reason: MAINTENANCE_REASON };
   try { return await callServiceAdmitted(result, slotId, input); }
