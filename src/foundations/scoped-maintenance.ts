@@ -5,7 +5,7 @@ import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
 
 type Operation = { slotId?: string; settled: Promise<void> };
 type ScopedServiceRoute = { slotId: string; invoke(input: unknown): Promise<ServiceReport> };
-type Fence = { route?: ScopedServiceRoute; slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
+type Fence = { retiring?: true; terminal?: true; route?: ScopedServiceRoute; slots: Set<string>; modules: Set<string>; capturing: boolean; unresolved?: true; pin?: ScopedMaintenancePin; matchesGraph: () => boolean };
 type Ledger = { operations: Set<Operation>; admittedSteps: number; directCalls: number; sessionRetired: boolean; fence?: Fence };
 const ledgers = new WeakMap<CompositionResult, Ledger>();
 function ledger(result: CompositionResult): Ledger {
@@ -30,8 +30,8 @@ function live(result: CompositionResult): boolean {
  */
 export function admitScopedOperation(result: CompositionResult, slotId?: string): (() => void) | undefined {
   const state = ledger(result);
-  if (state.fence && (slotId === undefined || state.fence.slots.has(slotId) ||
-      (state.fence.unresolved && !state.fence.matchesGraph()))) return undefined;
+  if (state.fence && (state.fence.retiring || slotId === undefined || state.fence.slots.has(slotId) ||
+      ((state.fence.unresolved || state.fence.terminal) && !state.fence.matchesGraph()))) return undefined;
   let settle!: () => void;
   const operation: Operation = { slotId, settled: new Promise<void>(resolve => { settle = resolve; }) };
   state.operations.add(operation);
@@ -124,7 +124,7 @@ export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMa
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.pin || owned.fence.capturing || owned.fence.unresolved || !owned.fence.matchesGraph() ||
+      owned.fence.pin || owned.fence.capturing || owned.fence.unresolved || owned.fence.terminal || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const pin: ScopedMaintenancePin = Object.freeze({
@@ -169,6 +169,29 @@ export function scopedServiceRoute(result: CompositionResult, slotId: string): S
   return fence.route;
 }
 
+/** One irreversible host lifecycle operation. Require a completely idle
+ * composition (the raw backend's retirement primitive is session-wide idle).
+ * Refuse all admissions during shutdown/retirement, then reopen only the
+ * previously independent declared routes. Never resume the retired source. */
+export function admitScopedRetirement(result: CompositionResult, handle: ScopedMaintenance, moduleId: string) {
+  const state = ledgers.get(result);
+  const owned = handles.get(handle);
+  if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
+      !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
+      owned.fence.pin || owned.fence.route || owned.fence.capturing || owned.fence.unresolved ||
+      owned.fence.terminal || !owned.fence.matchesGraph() || !owned.fence.modules.has(moduleId) ||
+      state.operations.size !== 0 || state.admittedSteps !== 0 || state.directCalls !== 0 || state.sessionRetired) {
+    return undefined;
+  }
+  const fence = owned.fence;
+  fence.terminal = true;
+  fence.retiring = true;
+  return {
+    valid: () => state.fence === fence && fence.retiring === true && live(result) && fence.matchesGraph(),
+    release: () => { delete fence.retiring; },
+  };
+}
+
 /** Internal capture admission. Neither a copied handle nor a caller-provided
  * module list confers access. Resume is refused while this lease is held.
  */
@@ -177,7 +200,7 @@ export function admitScopedCapture(result: CompositionResult, handle: ScopedMain
   const owned = handles.get(handle);
   if (!state || !owned || owned.result !== result || state.fence !== owned.fence ||
       !live(result) || inLane(result) || inSaveZone(result) || inDirectMutation(result) ||
-      owned.fence.capturing || owned.fence.unresolved || owned.fence.pin !== pin || !owned.fence.matchesGraph() ||
+      owned.fence.capturing || owned.fence.unresolved || owned.fence.terminal || owned.fence.pin !== pin || !owned.fence.matchesGraph() ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const fence = owned.fence;
   const modules: ReadonlySet<string> = new Set(fence.modules);
@@ -238,7 +261,7 @@ export function beginScopedMaintenance(result: CompositionResult, changed: reado
   const fence: Fence = { slots, modules, capturing: false, matchesGraph: graphWitness(result) };
   state.fence = fence;
   const owns = () => state.fence === fence;
-  const valid = () => owns() && live(result) && !fence.unresolved && fence.matchesGraph();
+  const valid = () => owns() && live(result) && !fence.unresolved && !fence.terminal && fence.matchesGraph();
   const pending = () => [...state.operations].filter(op => affected(op, fence));
 
   const handle: ScopedMaintenance = Object.freeze({

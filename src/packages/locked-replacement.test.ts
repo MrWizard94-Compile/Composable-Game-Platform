@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { beginScopedMaintenance, callService, captureSave, captureScopedCheckpoint, restoreSave } from "../foundations/index.ts";
+import { backendOf, beginScopedMaintenance, callService, captureSave, captureScopedCheckpoint, restoreSave, sessionOf } from "../foundations/index.ts";
+import { retireScopedModule } from "../foundations/host.ts";
+import type { WasmBackend } from "../foundations/wasm-backend.ts";
 import { abiExports, abiSupportFuncs, compileWasm, scriptedGuest, storeGuest, wasmOp, withCustomPadding } from "../foundations/wasm-build.ts";
 import { registerStagedPackage } from "./local-store.ts";
 import { createProjectLock } from "./project-lock.ts";
@@ -73,7 +75,10 @@ async function setup(root: string, readOnly = false, includeImportFault = false)
   await stage(owner("org.example.counter-owner", slot, readOnly), scriptedGuest());
   await stage(owner("org.example.independent-owner", otherSlot), scriptedGuest());
   await stage(provider(target, "1.0.0", slot), storeGuest(registration(slot)));
-  if (includeImportFault) await stage(provider(target, "1.0.1", slot), corruptingImportGuest());
+  if (includeImportFault) {
+    await stage(provider(target, "1.0.1", slot), corruptingImportGuest());
+    await stage(provider(target, "1.0.2", slot), scriptedGuest({ register: registration(slot), exportState: '{"count":0}', call: '{"count":0}', shutdownFault: true }));
+  }
   await stage(provider(target, "1.1.0", slot), withCustomPadding(storeGuest(registration(slot)), 4));
   await stage(provider(target, "1.2.0", slot), scriptedGuest({
     register: registration(slot), exportState: '{"count":0}', call: '{"count":0}',
@@ -1046,6 +1051,64 @@ test("retained stateful window preserves every acknowledged prefix across multip
             await read(current, slot, count);
           }
         } finally { await candidate.discard(); }
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
+  } finally { removeOwnedTree(root); }
+});
+
+test("host retirement owns authentic terminal fence, runs shutdown once and preserves independent service", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-host-retire-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const leases = join(store, ".cgp-store.composition-leases");
+    for (const version of ["1.0.0", "1.0.2"] as const) {
+      const original = await selection(version);
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      const composition = current.composition;
+      const backend = backendOf(composition) as WasmBackend;
+      try {
+        const initial = await captureSave(composition);
+        assert.equal((await restoreSave(composition, { ...initial.document,
+          slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        const fence = beginScopedMaintenance(composition, [target]);
+        const checkpoint = await captureScopedCheckpoint(composition, fence);
+        assert.equal(checkpoint.status, "captured");
+        assert.equal((await retireScopedModule(composition, { ...fence }, target)).status, "refused");
+        assert.equal((await retireScopedModule(composition, fence, other)).status, "refused");
+        const independent = callService(composition, otherSlot, null);
+        assert.equal((await retireScopedModule(composition, fence, target)).status, "refused");
+        assert.equal((await independent).ok, true);
+        const before = backend.resourceUsage();
+        const oldPayload = composition.contributions.find(row => row.moduleId === target)!.payload;
+        const retirement = retireScopedModule(composition, fence, target);
+        assert.equal(fence.resume(), false);
+        assert.equal((await callService(composition, otherSlot, null)).ok, false);
+        const report = await retirement;
+        assert.equal(report.status, version === "1.0.0" ? "retired" : "unresolved", JSON.stringify(report));
+        const after = backend.resourceUsage();
+        assert.equal(after.guests, before.guests - 1);
+        assert.equal(after.memoryBytes, before.memoryBytes - 65536);
+        assert.ok(after.binaryBytes < before.binaryBytes);
+        assert.equal(backend.openSessions(), 1);
+        assert.equal(composition.quiesced, false);
+        assert.equal((await fence.drain(0)).status, "inactive");
+        assert.equal(fence.resume(), false);
+        assert.equal((await retireScopedModule(composition, fence, target)).status, "refused");
+        assert.equal((await callService(composition, slot, null)).ok, false);
+        assert.equal((await sessionOf(composition).callPayload(oldPayload, [null])).ok, false);
+        assert.equal((await captureSave(composition)).ok, false);
+        assert.equal((await captureScopedCheckpoint(composition, fence)).status, "refused");
+        await read(current, otherSlot, 19);
+        assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+        const stopped = await current.shutdown();
+        assert.equal(stopped.order.includes(target), false);
+        assert.equal(composition.trace.filter(row => row === target + ":shutdown").length, 1);
+        assert.equal(stopped.diagnostics.some(row => row.moduleId === target && row.severity === "error"), version === "1.0.2");
+        assert.equal(backend.resourceUsage().guests, 0);
+        assert.equal(backend.resourceUsage().memoryBytes, 0);
+        assert.equal(backend.resourceUsage().binaryBytes, 0);
       } finally { await current.shutdown(); }
       assert.deepEqual(readdirSync(leases), []);
     }

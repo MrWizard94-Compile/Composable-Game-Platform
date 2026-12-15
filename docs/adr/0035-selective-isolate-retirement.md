@@ -1,6 +1,6 @@
 # ADR 0035 — Selective isolate retirement primitive
 
-Status: candidate; fresh CI required. Integrated base `40970ad787e82628f27863f8b43ca26f4dcee47f`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging and main push workflows passed on `e656d3a81eaced3a7a2b2ecfd2542e2ba88f4840`. Integrated base `40970ad787e82628f27863f8b43ca26f4dcee47f`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The isolate backend now associates the existing reservation hold with its worker and offers a raw-session identity-bound `retireGuest` primitive. Only a session owned by that backend and idle at admission may retire one existing charged guest. Mark it dead synchronously, track retirement as pending session work, wait for worker termination and refund exactly its reservation once. The tombstone prevents existing handles and subsequent invoke calls from restarting the guest. Full release waits for retirement and refunds remaining reservations without duplication. Independent guests remain admitted. A failed termination leaves the guest dead and charged and can be retried; Node's worker termination promise is no longer replaced by a timeout or rejection treated as successful termination.
 

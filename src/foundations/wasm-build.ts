@@ -889,7 +889,7 @@ export function guestFromContributions(contributions: readonly GuestContribution
  * Fixed UTF-8 results for register (hook 0), exportState (hook 3), and call (hook 5).
  * A hook with no text returns an empty result. The text must sit before the heap at 1024.
  */
-export function scriptedGuest(outputs: { register?: string; exportState?: string; call?: string } = {}): Uint8Array {
+export function scriptedGuest(outputs: { register?: string; exportState?: string; call?: string; shutdownFault?: boolean } = {}): Uint8Array {
   const register = text(outputs.register ?? "");
   const exported = text(outputs.exportState ?? "");
   const call = text(outputs.call ?? "");
@@ -898,6 +898,10 @@ export function scriptedGuest(outputs: { register?: string; exportState?: string
   const callAt = exportAt + exported.length;
   if (callAt + call.length > 1024) throw new Error("Scripted guest text does not fit before the heap.");
   const body = [
+    ...(outputs.shutdownFault ? [
+      ...op.localGet(0), ...op.i32Const(2), ...op.i32Eq, ...op.if,
+      ...op.i32Const(1), ...op.ret, ...op.end,
+    ] : []),
     ...op.localGet(0),
     ...op.i32Eqz,
     ...op.if,

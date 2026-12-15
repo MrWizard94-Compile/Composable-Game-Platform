@@ -1,0 +1,9 @@
+# ADR 0036 — Host-owned scoped terminal retirement
+
+Status: candidate; fresh CI required. Integrated base `e656d3a81eaced3a7a2b2ecfd2542e2ba88f4840`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+
+The internal host-owned `retireScopedModule` accepts only the actual active composition and authentic idle maintenance handle, with a target inside its declared impact closure, no pin, route, or pending operation and a grant-free isolated backend. Admission synchronously establishes a terminal fence and temporarily closes all public dispatch while the single module shutdown hook and raw selective retirement execute. On completion, independent declared routes reopen; affected routes, direct session operations, full and scoped saves, new pins and original resume remain refused. Changed graph evidence fails closed. No public index export or ordinary removal API is introduced.
+
+The host records entered shutdown hooks to prevent repeated lifecycle effects on full shutdown, waits for pending retirement, and retains earlier lifecycle failure diagnostics. A failed hook still triggers physical retirement but reports unresolved even if resources were reclaimed. Composition metadata and package lease remain unchanged, and the terminal fence prevents using stale graph claims for execution. Retirement does not imply state persistence; callers must capture required state before the destructive operation. Whole-composition shutdown releases the original package lease. This is deliberately not permanent replacement, module-level lease splitting, or uninterrupted service during the short global idle retirement boundary.
+
+Native Wasm regression exercises forged handle, wrong target, busy refusal, terminal fence, independent continuity, resource refund, stale handle denial, shutdown exactly once, real failing shutdown hook, preserved diagnostics and complete cleanup.
