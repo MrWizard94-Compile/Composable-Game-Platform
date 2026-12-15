@@ -426,6 +426,7 @@ export async function rehearseScopedTransfer(
             mutatingTarget(current, stateful.slotId, moduleId) && mutatingTarget(candidate, stateful.slotId, moduleId);
         };
         const sourceUnchanged = async (expectedBefore: ScopedCheckpoint) => {
+          if (retiredSource?.()) return true;
           const observed = await capturePinnedScopedCheckpoint(current, maintenance, pin);
           return observed.status === "captured" && canonical(observed.checkpoint) === canonical(expectedBefore);
         };

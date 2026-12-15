@@ -1,6 +1,6 @@
 # ADR 0037 — Permanent qualified read-only service cutover
 
-Status: candidate; fresh CI required. Integrated base `08c405fd85c386eb7b90a47969b8001c5e39a5fc`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; staging and main push workflows passed on `303fdd2dd61157316495e1e41fcb704b8de49c3c`. Integrated base `08c405fd85c386eb7b90a47969b8001c5e39a5fc`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The explicit package-owned `cutoverService` operation qualifies one exact-lock read-only provider and up to sixteen unique independent JSON input/output cases with existing scoped transfer, state and behavior checks. The maintenance impact must include exactly one service slot. Register source-shutdown cleanup before qualifying, hold the authentic pin through selective original shutdown and verified worker retirement, and publish a terminal route only after confirmed retirement. Original source captures are replaced by the authentic retirement witness, not a fabricated checkpoint. Every admitted input must match a qualified case and all candidate state and output checks still run. Repeated qualified calls have no finite request-count limit; one call at a time, no retry or fallback. Independent source routes reopen after retirement.
 

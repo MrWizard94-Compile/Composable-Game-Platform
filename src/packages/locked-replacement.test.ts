@@ -1191,3 +1191,101 @@ test("permanent read-only cutover retires original executable and repeats qualif
     }
   } finally { removeOwnedTree(root); }
 });
+
+test("permanent stateful cutover owns evolving state and preserves verified prefix after failure or release", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-permanent-stateful-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const next = await selection("1.4.0");
+    const original = await selection("1.0.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    for (const mode of ["complete", "bad-second", "bad-qualification", "release"] as const) {
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      const composition = current.composition;
+      const sourceBackend = backendOf(composition) as WasmBackend;
+      try {
+        const initial = await captureSave(composition);
+        assert.equal((await restoreSave(composition, { ...initial.document,
+          slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        const fence = beginScopedMaintenance(composition, [target]);
+        const before = await captureScopedCheckpoint(composition, fence);
+        if (before.status !== "captured") assert.fail(JSON.stringify(before));
+        const qualification = { slotId: slot, cases: [{ input: null,
+          expected: { count: mode === "bad-qualification" ? 9 : 1 }, expectedTargetPayload: { count: 1 } }] };
+        const requests = { slotId: slot, cases: [
+          { input: { request: 1 }, expected: { count: 1 }, expectedTargetPayload: { count: 1 } },
+          { input: { request: 2 }, expected: { count: mode === "bad-second" ? 9 : 2 }, expectedTargetPayload: { count: 2 } },
+          { input: { request: 3 }, expected: { count: 3 }, expectedTargetPayload: { count: 3 } },
+        ] };
+        const oldUsage = sourceBackend.resourceUsage();
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const opening = candidate.cutoverStateful(fence, qualification, requests, before.checkpoint);
+          requests.cases[0]!.expected.count = -1;
+          const opened = await opening;
+          if (mode === "bad-qualification") {
+            if (opened.status !== "not-cutover") assert.fail(JSON.stringify(opened));
+            assert.equal(opened.source, "unchanged");
+            assert.equal(opened.candidateAfter.guests, 0);
+            assert.equal(fence.resume(), true);
+            await read(current, slot, 0);
+            continue;
+          }
+          if (opened.status !== "cutover") assert.fail(JSON.stringify(opened));
+          assert.equal(sourceBackend.resourceUsage().guests, oldUsage.guests - 1);
+          assert.equal(composition.trace.filter(row => row === target + ":shutdown").length, 1);
+          assert.equal(readdirSync(leases).length, 2);
+          assert.equal(fence.resume(), false);
+          assert.equal(opened.lease.totalRequests, 3);
+          assert.equal(opened.lease.checkpoint().sequence, 0);
+          assert.deepEqual(opened.lease.checkpoint().target.payload, { count: 0 });
+          assert.equal((await callService(composition, slot, { request: 2 })).reason, "replacement.route-input");
+          const first = callService(composition, slot, { request: 1 });
+          assert.equal((await callService(composition, slot, { request: 1 })).reason, "replacement.route-busy");
+          const reply = await first;
+          assert.equal(reply.ok, true, JSON.stringify(reply));
+          assert.deepEqual(reply.output, { count: 1 });
+          assert.deepEqual(reply.routedRelease, opened.lease.checkpoint().release);
+          assert.equal(reply.stateCommit, undefined);
+          assert.equal(opened.lease.checkpoint().sequence, 1);
+          const copy = opened.lease.checkpoint();
+          copy.target.payload = { count: 99 };
+          assert.deepEqual(opened.lease.checkpoint().target.payload, { count: 1 });
+          await read(current, otherSlot, 19);
+          let count = 1;
+          if (mode === "complete") {
+            for (const index of [2, 3]) {
+              const step = await callService(composition, slot, { request: index });
+              assert.equal(step.ok, true, JSON.stringify(step));
+              assert.deepEqual(step.output, { count: index });
+              assert.deepEqual(step.routedRelease, reply.routedRelease);
+            }
+            count = 3;
+            assert.equal((await callService(composition, slot, { request: 3 })).reason, "replacement.route-exhausted");
+            assert.equal(readdirSync(leases).length, 2);
+          } else if (mode === "bad-second") {
+            const failed = await callService(composition, slot, { request: 2 });
+            assert.equal(failed.ok, false);
+            assert.equal(failed.reason, "replacement.stateful-output");
+            assert.equal(failed.output, undefined);
+            assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          }
+          assert.equal(opened.lease.checkpoint().sequence, count);
+          assert.deepEqual(opened.lease.checkpoint().target.payload, { count });
+          assert.equal((await captureSave(composition)).ok, false);
+          if (mode === "complete") await current.shutdown();
+          else {
+            assert.equal((await opened.lease.release()).candidateAfter.guests, 0);
+            assert.equal((await callService(composition, slot, null)).ok, false);
+            await read(current, otherSlot, 19);
+          }
+          assert.deepEqual(opened.lease.checkpoint().target.payload, { count });
+          assert.equal((await opened.lease.release()).candidateAfter.guests, 0);
+          assert.equal(fence.resume(), false);
+        } finally { await candidate.discard(); }
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
+  } finally { removeOwnedTree(root); }
+});
