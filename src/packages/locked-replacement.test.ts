@@ -51,7 +51,7 @@ async function setup(root: string, readOnly = false) {
   }));
   // Same state behavior but wrong service output: R2 alone cannot reject this.
   await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
-  if (readOnly) await stage(provider(target, "1.4.0", slot), storeGuest(registration(slot), false, true));
+  await stage(provider(target, "1.4.0", slot), storeGuest(registration(slot), false, true));
   await stage(provider(target, "2.0.0", slot, "2.0.0"), storeGuest(registration(slot)));
   await stage(provider(target, "2.1.0", slot, "2.0.0"), scriptedGuest({
     register: registration(slot), exportState: '{"total":0}', call: '{"total":0}',
@@ -530,6 +530,73 @@ test("retained read-only lease preserves exclusive route ownership across separa
           assert.equal((await admitted).status, "delivered");
           assert.equal((await retiring).candidateAfter.guests, 0);
         } finally { await racing.discard(); }
+      } finally { assert.equal(fence.resume(), true); }
+      assert.deepEqual(await captureSave(current.composition), before);
+      await read(current, slot, 7);
+      await read(current, otherSlot, 19);
+    } finally { await current.shutdown(); }
+    assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("stateful scoped trial verifies each target transition and retires without source commit", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-stateful-handoff-"));
+  try {
+    const { store, selection } = await setup(root);
+    const original = await selection("1.0.0");
+    const mutating = await selection("1.4.0");
+    const unchanged = await selection("1.1.0");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const leases = join(store, ".cgp-store.composition-leases");
+    try {
+      const initial = await captureSave(current.composition);
+      assert.equal((await restoreSave(current.composition, {
+        ...initial.document, slices: initial.document.slices.map(row => ({
+          ...row, payload: { count: row.moduleId === target ? 7 : 19 },
+        })),
+      })).ok, true);
+      const before = await captureSave(current.composition);
+      const fence = beginScopedMaintenance(current.composition, [target]);
+      try {
+        const oracle = () => ({ slotId: slot, cases: [
+          { input: null, expected: { count: 8 }, expectedTargetPayload: { count: 8 } },
+          { input: { request: 2 }, expected: { count: 9 }, expectedTargetPayload: { count: 9 } },
+        ] });
+        const cases = [
+          { selection: mutating, plan: oracle(), status: "stateful-handoff-matched", reason: undefined },
+          { selection: mutating, plan: { ...oracle(), slotId: otherSlot }, status: "refused", reason: "replacement.stateful-route" },
+          { selection: unchanged, plan: oracle(), status: "discard-candidate", reason: "replacement.stateful-output" },
+          { selection: mutating, plan: { slotId: slot, cases: [{ input: null, expected: { count: 8 }, expectedTargetPayload: { count: 9 } }] },
+            status: "discard-candidate", reason: "replacement.stateful-state" },
+          { selection: mutating, plan: { slotId: slot, cases: [{ input: null, expected: { count: 8 }, expectedTargetPayload: { count: 7 } }] },
+            status: "discard-candidate", reason: "replacement.stateful-no-change" },
+        ];
+        for (const row of cases) {
+          const candidate = await prepareLockedWasmReplacement(current, row.selection.profile, row.selection.lock, target);
+          try {
+            assert.throws(() => candidate.rehearseStatefulHandoff(fence, { slotId: slot, cases: [] }), /1–16/);
+            assert.throws(() => candidate.rehearseStatefulHandoff(fence, { slotId: slot, cases: [{ input: null, expected: { count: 8 } }] }), /output\/state/);
+            const pending = candidate.rehearseStatefulHandoff(fence, row.plan);
+            if (row.status === "stateful-handoff-matched") row.plan.cases[0]!.expectedTargetPayload.count = -1;
+            assert.equal(fence.resume(), false);
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            await read(current, otherSlot, 19);
+            const report = await pending;
+            assert.equal(report.result.status, row.status, JSON.stringify(report.result));
+            if (report.result.status === "stateful-handoff-matched") {
+              assert.equal(report.result.calls, 2);
+              assert.deepEqual(report.result.finalTarget, { moduleId: target, version: "1.0.0", payload: { count: 9 } });
+              assert.deepEqual(report.result.restored, [target]);
+            } else if ("reasons" in report.result) assert.deepEqual(report.result.reasons, [row.reason]);
+            assert.equal(report.candidateLeaseReleased, true);
+            assert.equal(report.candidateAfter.guests, 0);
+            assert.equal(report.candidateAfter.memoryBytes, 0);
+            assert.equal(report.candidateAfter.binaryBytes, 0);
+            assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            assert.deepEqual(await fence.drain(0), { status: "drained", pending: 0 });
+          } finally { await candidate.discard(); }
+        }
       } finally { assert.equal(fence.resume(), true); }
       assert.deepEqual(await captureSave(current.composition), before);
       await read(current, slot, 7);

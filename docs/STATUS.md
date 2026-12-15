@@ -4,6 +4,8 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
+**R7 candidate:** [ADR 0030](adr/0030-scoped-state-changing-candidate-trial.md) adds a bounded state-changing service trial with independent output and target-state oracles, untouched other candidate slices, repeated pinned source checks and verified candidate retirement. No live source commit or routing change.
+
 **R1 integrated:** [ADR 0022](adr/0022-qualified-replacement-rehearsal.md) adds strict release-contract review and a side-by-side checkpoint rehearsal for trusted compositions. It does not switch the active runtime.
 
 **R2 integrated:** [ADR 0023](adr/0023-exact-lock-isolated-replacement.md) extends replacement rehearsal to exact local Wasm locks under a fixed closed policy; candidate retirement and lease checks precede reporting.

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
-import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import type { CaptureReport } from "../foundations/save.ts";
 import { pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts";
@@ -66,6 +66,8 @@ export type LockedReplacementCandidate = {
   rehearseScoped(maintenance: ScopedMaintenance): Promise<LockedReplacementReport>;
   /** One bounded read-only service window; no ongoing route ownership. */
   rehearseServiceHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport>;
+  /** Rehearse bounded state changes on a disposable candidate; never commit to source. */
+  rehearseStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport>;
   /** Qualify, then retain one private route for a second frozen, finite workload. */
   retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
@@ -207,7 +209,7 @@ export async function prepareLockedWasmReplacement(
     return closing;
   }
 
-  function run(checkpoint: CaptureReport | undefined, frozen?: FrozenTrial, migration?: { plan: unknown }, maintenance?: ScopedMaintenance, handoff?: ServiceHandoffPlan): Promise<LockedReplacementReport> {
+  function run(checkpoint: CaptureReport | undefined, frozen?: FrozenTrial, migration?: { plan: unknown }, maintenance?: ScopedMaintenance, handoff?: ServiceHandoffPlan, stateful?: StatefulHandoffPlan): Promise<LockedReplacementReport> {
     if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
     used = true;
     rehearsal = (async () => {
@@ -218,7 +220,7 @@ export async function prepareLockedWasmReplacement(
         if (maintenance) {
           transferPin = pinScopedMaintenance(current.composition, maintenance);
           result = transferPin
-            ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId, maintenance, transferPin, handoff)
+            ? await rehearseScopedTransfer(current.composition, candidate.composition, moduleId, maintenance, transferPin, handoff, undefined, stateful)
             : { status: "refused", reasons: ["replacement.scoped-source"] };
         } else {
           if (!checkpoint) throw Error("Replacement checkpoint is required.");
@@ -332,6 +334,10 @@ export async function prepareLockedWasmReplacement(
     rehearseServiceHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport> {
       const frozen = freezeServiceHandoff(plan);
       return run(undefined, undefined, undefined, maintenance, frozen);
+    },
+    rehearseStatefulHandoff(maintenance: ScopedMaintenance, plan: unknown): Promise<LockedReplacementReport> {
+      const frozen = freezeStatefulHandoff(plan);
+      return run(undefined, undefined, undefined, maintenance, undefined, frozen);
     },
     retainServiceHandoff: retainService,
     async discard(): Promise<void> {

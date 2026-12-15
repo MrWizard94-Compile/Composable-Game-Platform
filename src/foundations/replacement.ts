@@ -3,7 +3,7 @@ import { backendOf, runExclusive, sessionOf, type CompositionResult, type Resolv
 import { inProcessBackend } from "./backend.ts";
 import { encodeAbiJson } from "./abi.ts";
 import { freezeMigration, migrateCheckpoint, type StateMigrationPlan, type MigrationEvidence } from "./state-migration.ts";
-import { captureSave, capturePinnedScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice } from "./save.ts";
+import { captureSave, capturePinnedScopedCheckpoint, restoreSave, type CaptureReport, type SaveDocument, type SaveNotice, type SaveSlice } from "./save.ts";
 import type { ScopedMaintenance, ScopedMaintenancePin } from "./scoped-maintenance.ts";
 import { callService } from "./dispatch.ts";
 import { inDirectMutation, inLane, inSaveZone } from "./save-zone.ts";
@@ -18,7 +18,8 @@ export type ReplacementRehearsal =
   | { status: "checkpoint-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[] }
   | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence }
   | { status: "scoped-transfer-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[] }
-  | { status: "service-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number };
+  | { status: "service-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number }
+  | { status: "stateful-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number; finalTarget: SaveSlice };
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -251,6 +252,38 @@ export function freezeServiceHandoff(input: unknown): ServiceHandoffPlan {
   return plan as ServiceHandoffPlan;
 }
 
+/** A separate oracle contract for a disposable mutating service trial. */
+export type StatefulHandoffPlan = {
+  slotId: string;
+  cases: { input: unknown; expected: unknown; expectedTargetPayload: unknown }[];
+};
+
+export function freezeStatefulHandoff(input: unknown): StatefulHandoffPlan {
+  const encoded = encodeAbiJson(input);
+  if (!encoded.ok || new TextEncoder().encode(encoded.json).byteLength > 256 * 1024) {
+    throw Error("Stateful handoff requires bounded JSON.");
+  }
+  const plan: unknown = JSON.parse(encoded.json);
+  const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  if (!exact(plan, ["slotId", "cases"]) || typeof plan.slotId !== "string" ||
+      plan.slotId.length === 0 || !Array.isArray(plan.cases) || plan.cases.length < 1 ||
+      plan.cases.length > 16 ||
+      !plan.cases.every(row => exact(row, ["input", "expected", "expectedTargetPayload"]))) {
+    throw Error("Stateful handoff requires one slot and 1–16 output/state oracle cases.");
+  }
+  return plan as StatefulHandoffPlan;
+}
+
+function mutatingTarget(result: CompositionResult, slotId: string, moduleId: string): boolean {
+  const slot = result.slots.find(row => row.slotId === slotId);
+  const providers = result.contributions.filter(row => row.slotId === slotId);
+  return slot?.kind === "service" && slot.status === "ok" && slot.mutates === true &&
+    providers.length === 1 && providers[0]?.moduleId === moduleId &&
+    result.modules.some(row => row.moduleId === moduleId && row.save !== undefined);
+}
+
 export type RetainedServiceObservation =
   | { ok: true; output: unknown }
   | { ok: false; reason: string };
@@ -274,6 +307,7 @@ export async function rehearseScopedTransfer(
   current: CompositionResult, candidate: CompositionResult, moduleId: string, maintenance: ScopedMaintenance,
   pin: ScopedMaintenancePin, handoff?: ServiceHandoffPlan,
   retain?: (observer: RetainedServiceObserver) => void,
+  stateful?: StatefulHandoffPlan,
 ): Promise<ReplacementRehearsal> {
   const refuse = (reason: string): ReplacementRehearsal => ({ status: "refused", reasons: [reason] });
   if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
@@ -283,6 +317,10 @@ export async function rehearseScopedTransfer(
   if (!review.ok) return { status: "refused", reasons: review.reasons };
   const scope = review.impact.reviewRequired;
   if (!pin.valid()) return refuse("replacement.scoped-source");
+  if (stateful && (handoff || retain || !maintenance.slots.includes(stateful.slotId) ||
+      !mutatingTarget(current, stateful.slotId, moduleId) || !mutatingTarget(candidate, stateful.slotId, moduleId))) {
+    return refuse("replacement.stateful-route");
+  }
   if (handoff && (!maintenance.slots.includes(handoff.slotId) ||
       !readOnlyTarget(current, handoff.slotId, moduleId) || !readOnlyTarget(candidate, handoff.slotId, moduleId))) {
     return refuse("replacement.handoff-route");
@@ -331,6 +369,57 @@ export async function rehearseScopedTransfer(
       if (!after.ok || after.notices.length || !complete(candidate, after.document) ||
           state(after.document) !== state({ ...before.document, slices: expected })) {
         return discard("replacement.scoped-state-mismatch");
+      }
+      if (stateful) {
+        // All other candidate slices retain their independently captured values.
+        // Do not infer the expected target value from a candidate response.
+        const originalTarget = selected.get(moduleId);
+        if (!originalTarget) return discard("replacement.stateful-coverage");
+        const authority = () => {
+          const checked = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+          return pin.valid() && checked.ok && canonical(checked) === canonical(review) &&
+            mutatingTarget(current, stateful.slotId, moduleId) && mutatingTarget(candidate, stateful.slotId, moduleId);
+        };
+        const sourceUnchanged = async () => {
+          const observed = await capturePinnedScopedCheckpoint(current, maintenance, pin);
+          return observed.status === "captured" && canonical(observed.checkpoint) === canonical(source.checkpoint);
+        };
+        let targetState = originalTarget;
+        // Validate that this is a genuine sequence of state changes before
+        // dispatching its first service request.
+        let previous = canonical(originalTarget.payload);
+        for (const row of stateful.cases) {
+          const next = canonical(row.expectedTargetPayload);
+          if (next === previous) return discard("replacement.stateful-no-change");
+          previous = next;
+        }
+        for (const row of stateful.cases) {
+          if (!authority() || !await sourceUnchanged() || !authority()) {
+            return discard("replacement.stateful-source");
+          }
+          const reply = await callService(candidate, stateful.slotId, JSON.parse(JSON.stringify(row.input)));
+          const output = reply.ok ? encodeAbiJson(reply.output) : undefined;
+          if (!reply.ok || reply.moduleId !== moduleId || !output?.ok ||
+              new TextEncoder().encode(output.json).byteLength > 256 * 1024 ||
+              canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
+            return discard("replacement.stateful-output");
+          }
+          targetState = { ...originalTarget, payload: row.expectedTargetPayload };
+          const captured = await captureSave(candidate);
+          notices.push(...captured.notices);
+          const expectedNext = { ...before.document,
+            slices: expected.map(slice => slice.moduleId === moduleId ? targetState : slice) };
+          const encodedState = encodeAbiJson(captured.document);
+          if (!captured.ok || captured.notices.length || !complete(candidate, captured.document) ||
+              !encodedState.ok || new TextEncoder().encode(encodedState.json).byteLength > 256 * 1024 ||
+              state(captured.document) !== state(expectedNext) || !authority()) {
+            return discard("replacement.stateful-state");
+          }
+          if (!await sourceUnchanged() || !authority()) return discard("replacement.stateful-source");
+        }
+        return { status: "stateful-handoff-matched", review, scope: [...scope],
+          restored: [...transferred.applied].sort(cmp), notices, slotId: stateful.slotId,
+          calls: stateful.cases.length, finalTarget: targetState };
       }
       // Keep the same independent state expectation throughout the window.
       // Qualification and retained execution share the same call oracle.
