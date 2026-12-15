@@ -414,6 +414,24 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
     });
   }
 
+  for (const slice of slices) {
+    const module = result.modules.find((item) => item.moduleId === slice.moduleId);
+    if (!module || module.status !== "active") {
+      notices.push(
+        notice(
+          "warning",
+          "save.orphan",
+          `Slice for "${slice.moduleId}" names a module that is not active. It was left unread.`,
+          slice.moduleId,
+        ),
+      );
+    }
+  }
+
+
+  // A rejected plan must not run export or import hooks for its valid subset.
+  if (notices.some(item => item.severity === "error")) return { ok: false, applied: [], notices };
+
   const prior = new Map<string, unknown>();
   let halted = false;
   for (const item of planned) {
@@ -456,8 +474,9 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
       if (!imported.ok) {
         const message = imported.error instanceof Error ? imported.error.message : "importState threw a non-error value.";
         notices.push(notice("error", "save.threw", message, item.moduleId));
-        const rolled: string[] = [];
-        for (const moduleId of [...applied, item.moduleId]) {
+        const attempted = [...applied, item.moduleId].reverse();
+        const returned: string[] = [];
+        for (const moduleId of attempted) {
           const previous = prior.get(moduleId);
           const owner = planned.find((entry) => entry.moduleId === moduleId);
           const back = await runInSaveZone(result, () =>
@@ -473,11 +492,29 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
             notices.push(notice("error", "save.rollback", rollbackMessage, moduleId));
             continue;
           }
+          returned.push(moduleId);
+        }
+        // Verify only after all compensating writes have completed. A hook
+        // returning normally does not establish that it restored its state.
+        const rolled: string[] = [];
+        for (const moduleId of returned) {
+          const owner = planned.find(entry => entry.moduleId === moduleId)!;
+          const observed = await runInSaveZone(result, () =>
+            invokeAdmittedHook(result, {
+              moduleId, hook: "exportState", implementation: owner.implementation,
+              args: [life(result, moduleId)],
+            }),
+          );
+          const cloned = observed.ok ? jsonClone(observed.value) : { ok: false as const };
+          if (!cloned.ok || JSON.stringify(cloned.value) !== JSON.stringify(prior.get(moduleId))) {
+            notices.push(notice("error", "save.rollback", "Rollback state could not be verified against the prior slice.", moduleId));
+            continue;
+          }
           rolled.push(moduleId);
         }
         if (rolled.length > 0) {
           notices.push(
-            notice("error", "save.rolled-back", `Restore stopped. Slices put back: ${rolled.join(", ")}.`, item.moduleId),
+            notice("error", "save.rolled-back", `Restore stopped. Slices put back and verified: ${rolled.join(", ")}.`, item.moduleId),
           );
         }
         applied.length = 0;
@@ -487,19 +524,6 @@ async function restoreBody(result: CompositionResult, document: unknown): Promis
     }
   }
 
-  for (const slice of slices) {
-    const module = result.modules.find((item) => item.moduleId === slice.moduleId);
-    if (!module || module.status !== "active") {
-      notices.push(
-        notice(
-          "warning",
-          "save.orphan",
-          `Slice for "${slice.moduleId}" names a module that is not active. It was left unread.`,
-          slice.moduleId,
-        ),
-      );
-    }
-  }
 
   return { ok: notices.every((item) => item.severity !== "error"), applied, notices };
 }

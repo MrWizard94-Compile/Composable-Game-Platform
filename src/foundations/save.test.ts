@@ -157,6 +157,77 @@ describe("capture and restore", () => {
     assert.deepEqual((await captureSave(result)).document.slices[0]?.payload, { n: 0 });
   });
 
+  it("rejects a mixed invalid plan before invoking any state hook", async () => {
+    let exports = 0;
+    let imports = 0;
+    let n = 0;
+    const good = pkg(moduleManifest("org.example.good", { save: { version: "1.0.0" } }), {
+      exportState() { exports += 1; return { n }; },
+      importState(_ctx, value) { imports += 1; n = (value as { n: number }).n; },
+    });
+    const result = await compose([owner, good, counter("org.example.other")]);
+    try {
+      assert.equal(result.ok, true);
+      const valid = { moduleId: "org.example.good", version: "1.0.0", payload: { n: 7 } };
+      const other = { moduleId: "org.example.other", version: "1.0.0", payload: { n: 8 } };
+      const cases = [
+        { code: "save.incompatible", slices: [valid, { ...other, version: "2.0.0" }] },
+        { code: "save.duplicate", slices: [valid, other, other] },
+        { code: "save.document", slices: [valid, { ...other, extra: true }] },
+        { code: "save.not-json", slices: [valid, { ...other, payload: undefined }] },
+      ];
+      for (const row of cases) {
+        const report = await restoreSave(result, { foundationsApi: result.foundationsApi,
+          profileName: result.profileName, fingerprint: result.fingerprint, slices: row.slices });
+        assert.equal(report.ok, false, row.code);
+        assert.deepEqual(report.applied, []);
+        assert.ok(report.notices.some(item => item.code === row.code), row.code);
+        assert.equal(exports, 0, row.code);
+        assert.equal(imports, 0, row.code);
+        assert.equal(n, 0, row.code);
+        assert.deepEqual(moduleMemory(result, "org.example.other"), { n: 0 });
+      }
+      const accepted = await restoreSave(result, { foundationsApi: result.foundationsApi,
+        profileName: result.profileName, fingerprint: result.fingerprint, slices: [valid, other] });
+      assert.equal(accepted.ok, true);
+      assert.equal(exports, 1);
+      assert.equal(imports, 1);
+      assert.equal(n, 7);
+      assert.deepEqual(moduleMemory(result, "org.example.other"), { n: 8 });
+    } finally { await result.shutdown(); }
+  });
+
+  it("does not report a silent rollback no-op as restored", async () => {
+    let value = 0;
+    let calls = 0;
+    const bad = pkg(moduleManifest("org.example.bad", { save: { version: "1.0.0" } }), {
+      exportState() { return { value }; },
+      importState(_ctx, payload) {
+        calls += 1;
+        if (calls === 1) {
+          value = (payload as { value: number }).value;
+          throw Error("injected write then failure");
+        }
+        // Silent failure: return normally without restoring prior state.
+      },
+    });
+    const result = await compose([bad]);
+    try {
+      assert.equal(result.ok, true);
+      const report = await restoreSave(result, {
+        foundationsApi: result.foundationsApi, profileName: result.profileName,
+        fingerprint: result.fingerprint,
+        slices: [{ moduleId: "org.example.bad", version: "1.0.0", payload: { value: 9 } }],
+      });
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.applied, []);
+      assert.equal(calls, 2);
+      assert.equal(value, 9);
+      assert.ok(report.notices.some(item => item.code === "save.rollback" && item.moduleId === "org.example.bad"));
+      assert.equal(report.notices.some(item => item.code === "save.rolled-back"), false);
+    } finally { await result.shutdown(); }
+  });
+
   it("sorts object keys and keeps array order", async () => {
     const bag = (body: Record<string, unknown>) =>
       pkg(moduleManifest("org.example.bag", { save: { version: "1.0.0" } }), {
