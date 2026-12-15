@@ -426,7 +426,7 @@ export async function prepareLockedWasmReplacement(
     if (cases.size !== plan.cases.length) throw Error("Permanent service qualification requires unique exact JSON inputs.");
     if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
     used = true;
-    permanentOpening = (async (): Promise<PermanentServiceOpen> => {
+    const opening = (async (): Promise<PermanentServiceOpen> => {
       let keep = false;
       let source: "unchanged" | "terminal" = "unchanged";
       let reasons = ["replacement.cutover-authority"];
@@ -505,7 +505,8 @@ export async function prepareLockedWasmReplacement(
       }
       return { status: "not-cutover", source, reasons, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
     })();
-    return permanentOpening;
+    permanentOpening = opening;
+    return opening;
   }
 
   function cutoverStateful(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown,
