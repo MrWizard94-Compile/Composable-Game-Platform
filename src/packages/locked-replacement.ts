@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { backendOf, type ExecutionPolicy } from "../foundations/index.ts";
-import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
+import { rehearseIsolatedReplacement, rehearseMigratedReplacement, rehearseScopedTransfer, preflightStatefulRoute, freezeServiceHandoff, freezeStatefulHandoff, type StatefulHandoffPlan, type ServiceHandoffPlan, type RetainedServiceObserver, type ReplacementRehearsal } from "../foundations/replacement.ts";
 import { commitPinnedScopedTarget, freezeScopedCommitBefore, type CaptureReport, type ScopedCheckpoint, type ScopedTargetCommitReport } from "../foundations/save.ts";
 import { installScopedServiceRoute, pinScopedMaintenance, type ScopedMaintenance, type ScopedMaintenancePin } from "../foundations/scoped-maintenance.ts";
 import { encodeAbiJson } from "../foundations/abi.ts";
@@ -63,6 +63,10 @@ export type RoutedServiceOpen =
       lease: Readonly<Omit<RetainedServiceLease, "next">> }
   | Extract<RetainedServiceOpen, { status: "not-retained" }>;
 
+export type RoutedStatefulOpen =
+  | { status: "armed"; lease: Readonly<Omit<RetainedServiceLease, "next">> }
+  | { status: "not-armed"; reasons: string[]; candidateAfter: ResourceUsage; candidateLeaseReleased: true };
+
 export type LockedReplacementCandidate = {
   readonly modules: readonly ProjectActivationModuleIdentity[];
   /** Rehearse once, then retire the candidate even on refusal. */
@@ -83,6 +87,8 @@ export type LockedReplacementCandidate = {
   retainServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RetainedServiceOpen>;
   /** Publish one qualified read-only route at the original public service entry, for a frozen workload. */
   routeServiceHandoff(maintenance: ScopedMaintenance, qualification: unknown, requests: unknown): Promise<RoutedServiceOpen>;
+  /** Arm one mutating public request; acknowledge only after verified source commit. */
+  routeStatefulCommit(maintenance: ScopedMaintenance, plan: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen>;
   /** Discard without transferring state; repeatable after successful cleanup. */
   discard(): Promise<void>;
 };
@@ -192,6 +198,8 @@ export async function prepareLockedWasmReplacement(
   let rehearsal: Promise<LockedReplacementReport> | undefined;
   let retaining: Promise<RetainedServiceOpen> | undefined;
   let retainedCall: Promise<RetainedServiceReply> | undefined;
+  let statefulOpening: Promise<RoutedStatefulOpen> | undefined;
+  let statefulCall: Promise<ServiceReport> | undefined;
   let stopRetained = false;
   let closing: Promise<void> | undefined;
   let closed = false;
@@ -373,6 +381,91 @@ export async function prepareLockedWasmReplacement(
     return retaining;
   }
 
+  async function releaseStateful(): Promise<RetainedServiceRelease> {
+    stopRetained = true;
+    const pending = statefulCall;
+    if (pending) {
+      try { await pending; } catch { /* retry retirement, never repeat the commit */ }
+    }
+    await close();
+    return { candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+  }
+
+  function routeStatefulCommit(maintenance: ScopedMaintenance, input: unknown, expectedSource: unknown): Promise<RoutedStatefulOpen> {
+    const plan = freezeStatefulHandoff(input);
+    const before = freezeScopedCommitBefore(expectedSource);
+    if (plan.cases.length !== 1) throw Error("Stateful transaction route requires exactly one request.");
+    if (used || closed || closing) throw Error("Replacement candidate has already been used or discarded.");
+    used = true;
+    statefulOpening = (async (): Promise<RoutedStatefulOpen> => {
+      let keep = false;
+      let reasons = ["replacement.stateful-route-authority"];
+      try {
+        transferPin = pinScopedMaintenance(current.composition, maintenance);
+        const pin = transferPin;
+        if (pin) {
+          const checked = await preflightStatefulRoute(current.composition, candidate.composition,
+            moduleId, maintenance, pin, plan, before);
+          if (!checked.ok) reasons = checked.reasons;
+          else if (!stopRetained && pin.valid()) {
+            const identity = candidate.modules.find(row => row.moduleId === moduleId);
+            const contribution = candidate.composition.contributions.find(row => row.slotId === plan.slotId && row.moduleId === moduleId);
+            if (!identity || !contribution) throw Error("Transaction route identity is missing.");
+            const row = plan.cases[0]!;
+            const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
+            let checkingInput = false;
+            removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
+              (request): Promise<ServiceReport> => {
+                if (statefulCall || checkingInput) return Promise.resolve(refuse("replacement.route-busy"));
+                if (stopRetained || closed || closing || !pin.valid()) return Promise.resolve(refuse("replacement.route-closed"));
+                checkingInput = true;
+                let actual: ReturnType<typeof encodeAbiJson>;
+                try { actual = encodeAbiJson(request); }
+                finally { checkingInput = false; }
+                if (!actual.ok || actual.json !== JSON.stringify(row.input)) {
+                  return Promise.resolve(refuse("replacement.route-input"));
+                }
+                // A getter may have released the route while input was encoded.
+                if (stopRetained || closed || closing || !pin.valid()) return Promise.resolve(refuse("replacement.route-closed"));
+                const pending = Promise.resolve().then(async (): Promise<ServiceReport> => {
+                  try {
+                    const trial = await rehearseScopedTransfer(current.composition, candidate.composition,
+                      moduleId, maintenance, pin, undefined, undefined, plan, before);
+                    if (trial.status !== "stateful-handoff-matched") {
+                      return refuse("reasons" in trial ? trial.reasons[0] ?? "replacement.stateful-trial" : "replacement.stateful-trial");
+                    }
+                    // No successful response until retirement and independent
+                    // source write verification have both completed.
+                    await retire();
+                    const commit = await commitPinnedScopedTarget(current.composition, maintenance, pin, before, trial.finalTarget);
+                    if (commit.status !== "committed") return { ...refuse(commit.reason), stateCommit: commit.status };
+                    return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
+                      output: trial.finalOutput, stateCommit: "committed",
+                      routedRelease: { version: identity.version, artifactDigest: identity.artifactDigest } };
+                  } finally {
+                    stopRetained = true;
+                    await close();
+                  }
+                }).finally(() => { statefulCall = undefined; });
+                statefulCall = pending;
+                return pending;
+              }, true);
+            if (removeRoute) {
+              keep = true;
+              return { status: "armed", lease: Object.freeze({
+                slotId: plan.slotId, modules: candidate.modules, totalRequests: 1, release: releaseStateful,
+              }) };
+            }
+          }
+        }
+      } finally {
+        if (!keep) await close();
+      }
+      return { status: "not-armed", reasons, candidateAfter: selectedBackend.resourceUsage(), candidateLeaseReleased: true };
+    })();
+    return statefulOpening;
+  }
+
   return Object.freeze({
     modules: candidate.modules,
     rehearse(checkpoint: CaptureReport): Promise<LockedReplacementReport> {
@@ -409,7 +502,14 @@ export async function prepareLockedWasmReplacement(
       return { status: "routed", qualification: opened.qualification,
         lease: Object.freeze({ slotId, modules, totalRequests, release }) };
     },
+    routeStatefulCommit,
     async discard(): Promise<void> {
+      if (statefulOpening) {
+        stopRetained = true;
+        try { await statefulOpening; } catch { /* retry retirement below */ }
+        await releaseStateful();
+        return;
+      }
       if (retaining) {
         stopRetained = true;
         try { await retaining; } catch { /* retry retirement below */ }

@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R8 route candidate:** [ADR 0032](adr/0032-qualified-scoped-service-routing.md) adds explicit finite read-only public service redirection to an independently qualified exact-lock candidate. Original affected routes stay fenced, independent routes stay live, and verified retirement precedes explicit source resume. Not permanent executable replacement.
+**R9 transaction route candidate:** [ADR 0033](adr/0033-single-request-stateful-route.md) arms one exact mutating public service request under a drained fence. The replacement executes the request, then retires before verified source state commit; no success is acknowledged on rollback, refusal or unresolved recovery. Not permanent stateful cutover.
+
+**R8 route integrated (CI passed):** [ADR 0032](adr/0032-qualified-scoped-service-routing.md) adds explicit finite read-only public service redirection to an independently qualified exact-lock candidate. Original affected routes stay fenced, independent routes stay live, and verified retirement precedes explicit source resume. Not permanent executable replacement.
 
 **R7 commit integrated (CI passed):** [ADR 0031](adr/0031-verified-scoped-target-state-commit.md) introduces explicit single-target state transfer into the original executable after a qualified candidate retires. Exact source checkpoint, verified compensation and unresolved recovery fencing required. Not executable cutover.
 

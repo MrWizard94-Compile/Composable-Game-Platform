@@ -144,7 +144,7 @@ export function pinScopedMaintenance(result: CompositionResult, handle: ScopedMa
  * No general dispatch bypass, graph mutation, or public installation API. */
 export function installScopedServiceRoute(
   result: CompositionResult, handle: ScopedMaintenance, pin: ScopedMaintenancePin,
-  slotId: string, invoke: ScopedServiceRoute["invoke"],
+  slotId: string, invoke: ScopedServiceRoute["invoke"], mutates = false,
 ): (() => void) | undefined {
   const state = ledgers.get(result);
   const owned = handles.get(handle);
@@ -153,7 +153,7 @@ export function installScopedServiceRoute(
       owned.fence.route || !pin.valid() || !owned.fence.slots.has(slotId) ||
       [...state.operations].some(op => affected(op, owned.fence))) return undefined;
   const slot = result.slots.find(row => row.slotId === slotId);
-  if (slot?.kind !== "service" || slot.status !== "ok" || slot.mutates !== false) return undefined;
+  if (slot?.kind !== "service" || slot.status !== "ok" || slot.mutates !== mutates) return undefined;
   const fence = owned.fence;
   const route = { slotId, invoke };
   fence.route = route;

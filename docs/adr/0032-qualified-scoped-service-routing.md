@@ -1,6 +1,6 @@
 # ADR 0032 — Qualified scoped service routing
 
-Status: candidate; fresh CI required. Integrated base `c1edb2de6c2e3fc9e80d9fac96f6fea5ad07d72c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
+Status: integrated; all three push workflows passed on `3dca7e02f193574e1d148c2c82fa78fe9a6de05f`. Integrated base `c1edb2de6c2e3fc9e80d9fac96f6fea5ad07d72c`. Canonical law observed at 0b9c52ee9026bee33aa4a01c5e61c6c2723455d6; installed mirror and local gate checks unverified.
 
 The explicit package-owned `routeServiceHandoff` operation qualifies a read-only single-provider slot using the existing scoped transfer and independent oracle, then publishes one route under the authentic drained source fence pin. Ordinary external `callService` calls for that slot execute the retained candidate's frozen finite workload only. Exact JSON encoding (including key order) must match the next request. Reentrant input getters cannot consume a request during validation. Drain reports inactive during published routing; source drain is not proof that candidate calls have settled. Busy, invalid, exhausted, closed, or failed calls do not fall back to the original provider. Successful reports identify the candidate release and artifact digest. No raw candidate handles or direct next method are returned.
 

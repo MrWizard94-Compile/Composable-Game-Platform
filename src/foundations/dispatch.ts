@@ -70,6 +70,8 @@ export type ServiceReport = {
   moduleId?: string;
   /** Exact executable identity when an explicitly qualified scoped route delivered the call. */
   routedRelease?: { version: string; artifactDigest: string };
+  /** Source state disposition for the explicit one-request transactional route. */
+  stateCommit?: "committed" | "rolled-back" | "unresolved" | "refused";
   code?: Exclude<DispatchCode, "dispatch.undefined">;
   message?: string;
   reason?: string;

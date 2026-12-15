@@ -839,3 +839,114 @@ test("qualified read-only executable route handles public dispatch without origi
     assert.deepEqual(readdirSync(leases), []);
   } finally { removeOwnedTree(root); }
 });
+
+test("one-request public stateful route acknowledges only a verified source commit", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-routed-stateful-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const next = await selection("1.4.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    for (const [version, expectedCommit] of [
+      ["1.0.0", "committed"], ["1.2.0", "rolled-back"], ["1.0.1", "unresolved"],
+    ] as const) {
+      const original = await selection(version);
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      try {
+        const initial = await captureSave(current.composition);
+        assert.equal((await restoreSave(current.composition, {
+          ...initial.document, slices: initial.document.slices.filter(row => row.moduleId === other)
+            .map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        await read(current, slot, 0);
+        const fence = beginScopedMaintenance(current.composition, [target]);
+        const before = await captureScopedCheckpoint(current.composition, fence);
+        if (before.status !== "captured") assert.fail(JSON.stringify(before));
+        const plan = () => ({ slotId: slot, cases: [{ input: { request: 1 },
+          expected: { count: 1 }, expectedTargetPayload: { count: 1 } }] });
+        if (expectedCommit === "committed") {
+          const stale = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+          try {
+            const wrong = { ...before.checkpoint, slices: before.checkpoint.slices.map(row => ({ ...row, payload: { count: 2 } })) };
+            const refused = await stale.routeStatefulCommit(fence, plan(), wrong);
+            assert.equal(refused.status, "not-armed");
+            assert.deepEqual(await captureScopedCheckpoint(current.composition, fence), before);
+          } finally { await stale.discard(); }
+          const canceled = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+          try {
+            const opened = await canceled.routeStatefulCommit(fence, plan(), before.checkpoint);
+            if (opened.status !== "armed") assert.fail(JSON.stringify(opened));
+            await opened.lease.release();
+            assert.equal((await callService(current.composition, slot, { request: 1 })).ok, false);
+            assert.deepEqual(await captureScopedCheckpoint(current.composition, fence), before);
+          } finally { await canceled.discard(); }
+          const invalid = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+          try {
+            const wrong = plan();
+            wrong.cases[0]!.expected.count = 9;
+            const opened = await invalid.routeStatefulCommit(fence, wrong, before.checkpoint);
+            if (opened.status !== "armed") assert.fail(JSON.stringify(opened));
+            const failed = await callService(current.composition, slot, { request: 1 });
+            assert.equal(failed.ok, false);
+            assert.equal(failed.reason, "replacement.stateful-output");
+            assert.equal(failed.output, undefined);
+            assert.equal(failed.stateCommit, undefined);
+            assert.deepEqual(await captureScopedCheckpoint(current.composition, fence), before);
+          } finally { await invalid.discard(); }
+        }
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const frozen = plan();
+          assert.throws(() => candidate.routeStatefulCommit(fence, { ...frozen, cases: [...frozen.cases, ...frozen.cases] },
+            before.checkpoint), /exactly one/);
+          const opening = candidate.routeStatefulCommit(fence, frozen, before.checkpoint);
+          frozen.cases[0]!.expected.count = -1;
+          assert.equal(fence.resume(), false);
+          const opened = await opening;
+          if (opened.status !== "armed") assert.fail(JSON.stringify(opened));
+          assert.equal((await callService(current.composition, slot, null)).reason, "replacement.route-input");
+          const nested: ReturnType<typeof callService>[] = [];
+          assert.equal((await callService(current.composition, slot, { get request() {
+            nested.push(callService(current.composition, slot, { request: 1 }));
+            return 0;
+          } })).reason, "replacement.route-input");
+          assert.ok(nested.length > 0);
+          for (const attempt of nested) assert.equal((await attempt).reason, "replacement.route-busy");
+          const pending = callService(current.composition, slot, { request: 1 });
+          assert.equal((await callService(current.composition, slot, { request: 1 })).reason, "replacement.route-busy");
+          const releasing = opened.lease.release();
+          assert.equal(fence.resume(), false);
+          await read(current, otherSlot, 19);
+          const reply = await pending;
+          assert.equal(reply.stateCommit, expectedCommit, JSON.stringify(reply));
+          assert.equal(reply.ok, expectedCommit === "committed");
+          if (expectedCommit === "committed") {
+            assert.deepEqual(reply.output, { count: 1 });
+            assert.deepEqual(reply.routedRelease, { version: "1.4.0",
+              artifactDigest: next.lock.modules.find(row => row.moduleId === target)?.artifactDigest });
+          } else {
+            assert.equal(reply.output, undefined);
+            assert.equal(reply.routedRelease, undefined);
+            assert.equal(reply.reason, expectedCommit === "rolled-back" ? "commit.write-unverified" : "commit.recovery-unverified");
+          }
+          const retired = await releasing;
+          assert.equal(retired.candidateLeaseReleased, true);
+          assert.equal(retired.candidateAfter.guests, 0);
+          assert.equal(retired.candidateAfter.memoryBytes, 0);
+          assert.equal(retired.candidateAfter.binaryBytes, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.equal((await callService(current.composition, slot, { request: 1 })).ok, false);
+          await read(current, otherSlot, 19);
+        } finally { await candidate.discard(); }
+        if (expectedCommit === "unresolved") {
+          assert.equal(fence.resume(), false);
+          assert.equal((await captureScopedCheckpoint(current.composition, fence)).status, "refused");
+        } else {
+          assert.equal(fence.resume(), true);
+          await read(current, slot, expectedCommit === "committed" ? 1 : 0);
+        }
+        assert.equal(current.modules.find(row => row.moduleId === target)?.version, version);
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
+  } finally { removeOwnedTree(root); }
+});

@@ -19,7 +19,7 @@ export type ReplacementRehearsal =
   | { status: "migration-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; migration: MigrationEvidence }
   | { status: "scoped-transfer-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[] }
   | { status: "service-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number }
-  | { status: "stateful-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number; finalTarget: SaveSlice };
+  | { status: "stateful-handoff-matched"; review: Extract<ReplacementReview, { ok: true }>; restored: string[]; notices: SaveNotice[]; scope: string[]; slotId: string; calls: number; finalTarget: SaveSlice; finalOutput: unknown };
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -284,6 +284,35 @@ function mutatingTarget(result: CompositionResult, slotId: string, moduleId: str
     result.modules.some(row => row.moduleId === moduleId && row.save !== undefined);
 }
 
+/** Read-only preflight for the one-request transaction route. No candidate hook
+ * or source write runs here; the actual admitted request must pass the full
+ * stateful rehearsal again before any source commit. */
+export async function preflightStatefulRoute(
+  current: CompositionResult, candidate: CompositionResult, moduleId: string,
+  maintenance: ScopedMaintenance, pin: ScopedMaintenancePin,
+  plan: StatefulHandoffPlan, expectedSource: ScopedCheckpoint,
+): Promise<ReplacementReview> {
+  const refuse = (reason: string): ReplacementReview => ({ ok: false, reasons: [reason] });
+  if ([current, candidate].some(result => inSaveZone(result) || inLane(result) || inDirectMutation(result))) {
+    return refuse("replacement.reentrant");
+  }
+  const review = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+  if (!review.ok) return review;
+  if (!pin.valid() || plan.cases.length !== 1 || !maintenance.slots.includes(plan.slotId) ||
+      !mutatingTarget(current, plan.slotId, moduleId) || !mutatingTarget(candidate, plan.slotId, moduleId)) {
+    return refuse("replacement.stateful-route");
+  }
+  const source = await capturePinnedScopedCheckpoint(current, maintenance, pin);
+  if (source.status !== "captured" || canonical(source.checkpoint.modules) !== canonical(review.impact.reviewRequired) ||
+      canonical(source.checkpoint) !== canonical(expectedSource)) return refuse("replacement.stateful-source-precondition");
+  const old = source.checkpoint.slices.find(row => row.moduleId === moduleId);
+  if (!old || canonical(old.payload) === canonical(plan.cases[0]!.expectedTargetPayload)) {
+    return refuse("replacement.stateful-no-change");
+  }
+  const again = reviewOnRoute(current, candidate, moduleId, "locked-wasm");
+  return pin.valid() && again.ok && canonical(again) === canonical(review) ? review : refuse("replacement.changed");
+}
+
 export type RetainedServiceObservation =
   | { ok: true; output: unknown }
   | { ok: false; reason: string };
@@ -389,6 +418,7 @@ export async function rehearseScopedTransfer(
           return observed.status === "captured" && canonical(observed.checkpoint) === canonical(source.checkpoint);
         };
         let targetState = originalTarget;
+        let finalOutput: unknown;
         // Validate that this is a genuine sequence of state changes before
         // dispatching its first service request.
         let previous = canonical(originalTarget.payload);
@@ -408,6 +438,7 @@ export async function rehearseScopedTransfer(
               canonical(JSON.parse(output.json)) !== canonical(row.expected)) {
             return discard("replacement.stateful-output");
           }
+          finalOutput = JSON.parse(output.json) as unknown;
           targetState = { ...originalTarget, payload: row.expectedTargetPayload };
           const captured = await captureSave(candidate);
           notices.push(...captured.notices);
@@ -423,7 +454,7 @@ export async function rehearseScopedTransfer(
         }
         return { status: "stateful-handoff-matched", review, scope: [...scope],
           restored: [...transferred.applied].sort(cmp), notices, slotId: stateful.slotId,
-          calls: stateful.cases.length, finalTarget: targetState };
+          calls: stateful.cases.length, finalTarget: targetState, finalOutput };
       }
       // Keep the same independent state expectation throughout the window.
       // Qualification and retained execution share the same call oracle.
