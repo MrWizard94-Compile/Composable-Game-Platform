@@ -7,6 +7,7 @@ import type { ProjectActivationModuleIdentity } from "./project-activation.ts";
 
 const PREFIX = ".cgp-cutover-";
 const LIMIT = 1024 * 1024;
+export const MAX_CUTOVER_SEQUENCE = 64;
 export type CutoverJournalRecord = {
   sequence: number;
   modules: readonly ProjectActivationModuleIdentity[];
@@ -33,7 +34,7 @@ export function createCutoverJournal(store: string) {
   return {
     id: basename(directory),
     append(body: CutoverJournalRecord) {
-      if (sequence > 16 || body.sequence !== sequence || body.checkpoint.sequence !== sequence) throw Error("Checkpoint sequence differs.");
+      if (sequence > MAX_CUTOVER_SEQUENCE || body.sequence !== sequence || body.checkpoint.sequence !== sequence) throw Error("Checkpoint sequence differs.");
       const envelope: Envelope = { kind: "cgp-cutover/1", previous, body };
       const text = JSON.stringify(envelope);
       const hash = digest(text);
@@ -52,7 +53,7 @@ export function createCutoverJournal(store: string) {
 
 export function readCutoverJournal(store: string, id: string, expectedSequence: number): CutoverJournalRecord {
   if (!/^\.cgp-cutover-[a-zA-Z0-9]{6}$/.test(id) || !Number.isSafeInteger(expectedSequence) ||
-      expectedSequence < 0 || expectedSequence > 16) throw Error("Invalid recovery journal identity or sequence.");
+      expectedSequence < 0 || expectedSequence > MAX_CUTOVER_SEQUENCE) throw Error("Invalid recovery journal identity or sequence.");
   const directory = join(store, id);
   const info = lstatSync(directory);
   if (!info.isDirectory() || info.isSymbolicLink()) throw Error("Recovery journal is not an owned directory.");

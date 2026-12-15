@@ -4,7 +4,9 @@
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 
-**R16 operational recovery candidate:** [ADR 0040](adr/0040-terminal-route-recovery.md) permits one explicit reattachment from the verified journal on the original live terminal source, with fresh exact-lock activation, complete state verification and continued journal sequence. No automatic process restart or arbitrary route authority.
+**R17 extensible stateful continuity candidate:** [ADR 0041](adr/0041-extensible-stateful-continuity.md) permits checkpoint-bound extensions on exhausted initial and recovered routes and successive explicit recovery after verified transition failure, with a 64-transition journal budget. No automatic process restart or unlimited execution.
+
+**R16 operational recovery integrated (staging CI passed):** [ADR 0040](adr/0040-terminal-route-recovery.md) permits one explicit reattachment from the verified journal on the original live terminal source, with fresh exact-lock activation, complete state verification and continued journal sequence. No automatic process restart or arbitrary route authority.
 
 **R15 checkpoint journal and offline recovery integrated (staging CI passed):** [ADR 0039](adr/0039-cutover-checkpoint-recovery.md) persists verified complete candidate declared state before success, validates an append-only hash chain against an expected latest sequence and exact lock, and verifies fresh isolated restoration. No automatic live-route reattachment.
 

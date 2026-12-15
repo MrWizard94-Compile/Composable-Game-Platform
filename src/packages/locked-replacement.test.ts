@@ -86,6 +86,7 @@ async function setup(root: string, readOnly = false, includeImportFault = false)
   // Same state behavior but wrong service output: R2 alone cannot reject this.
   await stage(provider(target, "1.3.0", slot), storeGuest(registration(slot), true));
   await stage(provider(target, "1.4.0", slot), storeGuest(registration(slot), false, true));
+  if (includeImportFault) await stage(provider(target, "1.5.0", slot), storeGuest(registration(slot), false, true, true));
   await stage(provider(target, "2.0.0", slot, "2.0.0"), storeGuest(registration(slot)));
   await stage(provider(target, "2.1.0", slot, "2.0.0"), scriptedGuest({
     register: registration(slot), exportState: '{"total":0}', call: '{"total":0}',
@@ -1360,5 +1361,72 @@ test("failed stateful replacement reattaches from exact persisted prefix without
       } finally { await candidate.discard(); }
     } finally { await current.shutdown(); }
     assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("stateful continuation extends verified workloads and recovers successive failed owners", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-extensible-recovery-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const original = await selection("1.0.0");
+    const next = await selection("1.5.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+    const composition = current.composition;
+    try {
+      const initial = await captureSave(composition);
+      assert.equal((await restoreSave(composition, { ...initial.document,
+        slices: initial.document.slices.filter(row => row.moduleId === other).map(row => ({ ...row, payload: { count: 19 } })),
+      })).ok, true);
+      const fence = beginScopedMaintenance(composition, [target]);
+      const before = await captureScopedCheckpoint(composition, fence);
+      if (before.status !== "captured") assert.fail(JSON.stringify(before));
+      const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+      try {
+        const row = (n: number, expected = n % 10) => ({ input: { request: n }, expected: { count: expected }, expectedTargetPayload: { count: n % 10 } });
+        const plan = (...cases: ReturnType<typeof row>[]) => ({ slotId: slot, cases });
+        const opened = await candidate.cutoverStateful(fence, plan(row(1)), plan(row(1)), before.checkpoint);
+        if (opened.status !== "cutover") assert.fail(JSON.stringify(opened));
+        assert.throws(() => opened.lease.extend(0, plan(row(2))), /extension refused/);
+        assert.equal((await callService(composition, slot, { request: 1 })).ok, true);
+        assert.throws(() => opened.lease.extend(0, plan(row(2))), /extension refused/);
+        assert.throws(() => opened.lease.extend(1, plan(row(1))), /requires state changes/);
+        const more = plan(row(2), row(3, 9));
+        assert.equal(opened.lease.extend(1, more), 3);
+        more.cases[0]!.expected.count = 99;
+        const second = callService(composition, slot, { request: 2 });
+        assert.throws(() => opened.lease.extend(1, plan(row(3))), /extension refused/);
+        assert.deepEqual((await second).output, { count: 2 });
+        assert.equal((await callService(composition, slot, { request: 3 })).ok, false);
+        assert.equal(readdirSync(leases).length, 1);
+        const recovered = await opened.lease.recover(2, plan(row(3)));
+        assert.deepEqual((await callService(composition, slot, { request: 3 })).output, { count: 3 });
+        assert.equal(recovered.extend(3, plan(row(4), row(5, 9))), 3);
+        assert.deepEqual((await callService(composition, slot, { request: 4 })).output, { count: 4 });
+        assert.equal((await callService(composition, slot, { request: 5 })).ok, false);
+        assert.equal(recovered.checkpoint().sequence, 4);
+        assert.equal(readdirSync(leases).length, 1);
+        await assert.rejects(recovered.recover(3, plan(row(5))), /continuation refused/);
+        const final = await recovered.recover(4, plan(row(5)));
+        await assert.rejects(recovered.recover(4, plan(row(5))), /continuation refused/);
+        assert.deepEqual((await callService(composition, slot, { request: 5 })).output, { count: 5 });
+        assert.equal(final.extend(5, plan(...Array.from({ length: 15 }, (_, i) => row(i + 6)))), 16);
+        for (let n = 6; n <= 20; n++) {
+          const reply = await callService(composition, slot, { request: n });
+          assert.equal(reply.ok, true, JSON.stringify(reply));
+          assert.deepEqual(reply.output, { count: n % 10 });
+        }
+        assert.equal(final.checkpoint().sequence, 20);
+        assert.equal(final.journalId, opened.lease.journalId);
+        assert.equal((await callService(composition, slot, { request: 21 })).reason, "replacement.route-exhausted");
+        await read(current, otherSlot, 19);
+        assert.equal(composition.trace.filter(row => row === target + ":shutdown").length, 1);
+        assert.equal(fence.resume(), false);
+        await current.shutdown();
+        assert.equal((await final.release()).candidateAfter.guests, 0);
+        assert.deepEqual(readdirSync(leases), []);
+        assert.deepEqual((await verifyCutoverRecovery(store, next.profile, next.lock, final.journalId, 20)).checkpoint, final.checkpoint());
+      } finally { await candidate.discard(); }
+    } finally { await current.shutdown(); }
   } finally { removeOwnedTree(root); }
 });

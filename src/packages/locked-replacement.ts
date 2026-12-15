@@ -11,7 +11,7 @@ import type { ResourceUsage, WasmBackend } from "../foundations/wasm-backend.ts"
 import { validateProfile } from "../foundations/profile.ts";
 import { projectLockModules, validateProjectLock } from "./project-lock.ts";
 import { activateWasmProject, type ProjectActivation, type ProjectActivationModuleIdentity } from "./project-activation.ts";
-import { createCutoverJournal, readCutoverJournal, type CutoverJournalRecord } from "./cutover-journal.ts";
+import { createCutoverJournal, readCutoverJournal, MAX_CUTOVER_SEQUENCE, type CutoverJournalRecord } from "./cutover-journal.ts";
 import { freezeTrial, runReplacementTrial, type FrozenTrial, type ReplacementTrialReport } from "./replacement-trial.ts";
 
 /** Narrow R2 pilot envelope, applied identically to each separate activation. */
@@ -82,11 +82,14 @@ export type PermanentStatefulCheckpoint = {
   target: SaveSlice;
 };
 export type RecoveredStatefulLease = Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[];
-  journalId: string; totalRequests: number; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease> }>;
+  journalId: string; totalRequests: number; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease>;
+  extend(expectedSequence: number, requests: unknown): number;
+  recover(expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> }>;
 export type PermanentStatefulOpen =
   | { status: "cutover"; qualification: Extract<ReplacementRehearsal, { status: "stateful-handoff-matched" }>;
       lease: Readonly<{ slotId: string; modules: readonly ProjectActivationModuleIdentity[];
         totalRequests: number; journalId: string; checkpoint(): PermanentStatefulCheckpoint; release(): Promise<RetainedServiceRelease>;
+        extend(expectedSequence: number, requests: unknown): number;
         recover(expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> }> }
   | Extract<PermanentServiceOpen, { status: "not-cutover" }>;
 
@@ -209,7 +212,20 @@ export async function verifyCutoverRecovery(storeDirectory: string, profile: unk
   } finally { await retire(); }
 }
 
-/** One explicit reattachment on the same live terminal source. The original
+/** Validate a frozen continuation against the independently acknowledged prefix. */
+function continuationPlan(input: unknown, slotId: string, checkpoint: PermanentStatefulCheckpoint): StatefulHandoffPlan {
+  const plan = freezeStatefulHandoff(input);
+  if (plan.slotId !== slotId || checkpoint.sequence + plan.cases.length > MAX_CUTOVER_SEQUENCE) throw Error("Recovery continuation refused.");
+  let previous = canonicalRecovery(checkpoint.target.payload);
+  for (const row of plan.cases) {
+    const next = canonicalRecovery(row.expectedTargetPayload);
+    if (next === previous) throw Error("Recovery continuation requires state changes.");
+    previous = next;
+  }
+  return plan;
+}
+
+/** One explicit reattachment per failed owner on the same live terminal source. The original
  * lease is the sole caller; no journal-only route authority or automatic retry. */
 async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
   maintenance: ScopedMaintenance, moduleId: string, selection: ReturnType<typeof exactSelection>,
@@ -229,6 +245,8 @@ async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
   let stopped = false;
   let checking = false;
   let last = initial;
+  let recoverable = false;
+  let recoveryUsed = false;
   let opening: Promise<RecoveredStatefulLease> | undefined;
   function close(): Promise<RetainedServiceRelease> {
     if (closed) return Promise.resolve(closed);
@@ -277,6 +295,25 @@ async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
       const checkpoint = () => JSON.parse(JSON.stringify(last.checkpoint)) as PermanentStatefulCheckpoint;
       const journalMatches = () => canonicalRecovery(readCutoverJournal(owner.store, journal.id, last.sequence)) === canonicalRecovery(last);
       if (!journalMatches()) throw Error("Recovery journal changed.");
+      const extend = (expectedSequence: number, requests: unknown): number => {
+        if (checking || call || stopped || !confirmed() || expectedSequence !== last.sequence ||
+            last.sequence - initial.sequence !== plan.cases.length) throw Error("Workload extension refused.");
+        checking = true;
+        try {
+          const continuation = continuationPlan(requests, plan.slotId, last.checkpoint);
+          if (stopped || !confirmed() || !journalMatches()) throw Error("Workload extension refused.");
+          plan.cases.push(...continuation.cases);
+          return plan.cases.length;
+        } finally { checking = false; }
+      };
+      const recover = async (expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> => {
+        if (!recoverable || recoveryUsed || !closed || owner.pending || !live(current) ||
+            expectedSequence !== last.sequence) throw Error("Recovery continuation refused.");
+        const continuation = continuationPlan(requests, plan.slotId, last.checkpoint);
+        if (recoveryUsed || owner.pending || !live(current) || !journalMatches()) throw Error("Recovery continuation refused.");
+        recoveryUsed = true;
+        return recoverStatefulRoute(current, owner, maintenance, moduleId, selection, journal, last, continuation);
+      };
       removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
         (input): Promise<ServiceReport> => {
           if (checking || call) return Promise.resolve(refuse("replacement.route-busy"));
@@ -316,7 +353,12 @@ async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
                 return { ok: true, slotId: plan.slotId, moduleId, contributionId,
                   output: JSON.parse(output.json) as unknown, routedRelease: { ...last.checkpoint.release } };
               }, "service");
-              if (!reply.ok) await close();
+              if (!reply.ok) {
+                const canRecover = !stopped && confirmed() && journalMatches() &&
+                  (reply.reason === "replacement.stateful-output" || reply.reason === "replacement.stateful-state");
+                await close();
+                recoverable = canRecover;
+              }
               return reply;
             } catch (error) { await close(); throw error; }
           }).finally(() => { call = undefined; });
@@ -326,7 +368,7 @@ async function recoverStatefulRoute(current: ProjectActivation, owner: Baseline,
       if (!removeRoute) throw Error("Recovery route publication refused.");
       keep = true;
       return Object.freeze({ slotId: plan.slotId, modules: activation.modules,
-        journalId: journal.id, totalRequests: plan.cases.length, checkpoint, release });
+        journalId: journal.id, get totalRequests() { return plan.cases.length; }, checkpoint, extend, recover, release });
     } finally {
       if (!keep) {
         if (activation) await close();
@@ -743,25 +785,31 @@ export async function prepareLockedWasmReplacement(
                   journal.append(record);
                   let recoverable = false;
                   let recoveryUsed = false;
+                  let checkingInput = false;
+                  const journalMatches = () => canonicalRecovery(readCutoverJournal(owner.store, journal.id, last.sequence)) === canonicalRecovery(record);
+                  const extend = (expectedSequence: number, requests: unknown): number => {
+                    if (checkingInput || permanentCall || stopRetained || closed || closing || !confirmed() ||
+                        expectedSequence !== last.sequence || last.sequence !== plan.cases.length) throw Error("Workload extension refused.");
+                    checkingInput = true;
+                    try {
+                      const continuation = continuationPlan(requests, plan.slotId, last);
+                      if (stopRetained || !confirmed() || !journalMatches()) throw Error("Workload extension refused.");
+                      plan.cases.push(...continuation.cases);
+                      return plan.cases.length;
+                    } finally { checkingInput = false; }
+                  };
                   const recover = async (expectedSequence: number, requests: unknown): Promise<RecoveredStatefulLease> => {
-                    const continuation = freezeStatefulHandoff(requests);
                     if (!recoverable || recoveryUsed || !closed || owner.pending || !live(current) ||
-                        expectedSequence !== last.sequence || continuation.slotId !== plan.slotId ||
-                        expectedSequence + continuation.cases.length > 16) throw Error("Recovery continuation refused.");
+                        expectedSequence !== last.sequence) throw Error("Recovery continuation refused.");
+                    const continuation = continuationPlan(requests, plan.slotId, last);
+                    if (recoveryUsed || owner.pending || !live(current)) throw Error("Recovery continuation refused.");
                     const persisted = readCutoverJournal(owner.store, journal.id, expectedSequence);
                     if (canonicalRecovery(persisted) !== canonicalRecovery(record)) throw Error("Recovery journal differs from acknowledged state.");
-                    let previous = canonicalRecovery(last.target.payload);
-                    for (const row of continuation.cases) {
-                      const next = canonicalRecovery(row.expectedTargetPayload);
-                      if (next === previous) throw Error("Recovery continuation requires state changes.");
-                      previous = next;
-                    }
                     recoveryUsed = true;
                     return recoverStatefulRoute(current, owner, maintenance, moduleId, selection, journal, persisted, continuation);
                   };
                   const observe = holder.observe;
                   const refuse = (reason: string): ServiceReport => ({ ok: false, slotId: plan.slotId, reason });
-                  let checkingInput = false;
                   removeRoute = installScopedServiceRoute(current.composition, maintenance, pin, plan.slotId,
                     (input): Promise<ServiceReport> => {
                       if (permanentCall || checkingInput) return Promise.resolve(refuse("replacement.route-busy"));
@@ -776,8 +824,9 @@ export async function prepareLockedWasmReplacement(
                       if (stopRetained || closed || closing || !confirmed()) return Promise.resolve(refuse("replacement.route-closed"));
                       const pending = Promise.resolve().then(async (): Promise<ServiceReport> => {
                         try {
+                          if (!journalMatches()) throw Error("Cutover journal changed.");
                           const observed = await observe(row, before);
-                          if (observed.ok && confirmed()) {
+                          if (observed.ok && confirmed() && journalMatches()) {
                             // Publish the verified checkpoint before returning
                             // output. No writes to the retired executable.
                             const next = { ...last, sequence: last.sequence + 1, target: observed.target };
@@ -789,7 +838,7 @@ export async function prepareLockedWasmReplacement(
                             return { ok: true, slotId: plan.slotId, moduleId, contributionId: contribution.id,
                               output: observed.output, routedRelease: { ...last.release } };
                           }
-                          const canRecover = !observed.ok && confirmed() && !stopRetained;
+                          const canRecover = !observed.ok && confirmed() && !stopRetained && journalMatches();
                           stopRetained = true;
                           await close();
                           recoverable = canRecover;
@@ -806,8 +855,8 @@ export async function prepareLockedWasmReplacement(
                   if (removeRoute) {
                     keep = true;
                     return { status: "cutover", qualification: trial, lease: Object.freeze({
-                      slotId: plan.slotId, modules: candidate.modules, totalRequests: plan.cases.length,
-                      journalId: journal.id, checkpoint, recover, release: releasePermanent,
+                      slotId: plan.slotId, modules: candidate.modules, get totalRequests() { return plan.cases.length; },
+                      journalId: journal.id, checkpoint, extend, recover, release: releasePermanent,
                     }) };
                   }
                 }
