@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { beginScopedMaintenance, callService, captureSave, captureScopedCheckpoint, restoreSave } from "../foundations/index.ts";
-import { scriptedGuest, storeGuest, withCustomPadding } from "../foundations/wasm-build.ts";
+import { abiExports, abiSupportFuncs, compileWasm, scriptedGuest, storeGuest, wasmOp, withCustomPadding } from "../foundations/wasm-build.ts";
 import { registerStagedPackage } from "./local-store.ts";
 import { createProjectLock } from "./project-lock.ts";
 import { removeOwnedTree } from "./owned-tree.ts";
@@ -30,7 +30,35 @@ function provider(moduleId: string, version: string, name: string, saveVersion =
 function registration(name: string): string {
   return JSON.stringify({ contributions: [{ slotId: name, id: "state", dispatch: true }] });
 }
-async function setup(root: string, readOnly = false) {
+// A real guest that starts at zero but silently corrupts every imported count.
+// No host-side mock or exception: the independent checkpoint must catch the fault.
+function corruptingImportGuest(): Uint8Array {
+  const op = wasmOp;
+  const register = new TextEncoder().encode(registration(slot));
+  const state = new TextEncoder().encode('{"count":0}');
+  const registerAt = 400;
+  const stateAt = Math.max(512, registerAt + register.length);
+  return compileWasm({
+    types: [{ params: 3, results: 1 }, { params: 1, results: 1 }, { params: 0, results: 1 }],
+    funcs: [...abiSupportFuncs(), { type: 0, body: [
+      ...op.localGet(0), ...op.i32Eqz, ...op.if,
+      ...op.i32Const(registerAt), ...op.globalSet(1),
+      ...op.i32Const(register.length), ...op.globalSet(2),
+      ...op.i32Const(0), ...op.ret, ...op.end,
+      ...op.localGet(0), ...op.i32Const(4), ...op.i32Eq, ...op.if,
+      ...op.i32Const(stateAt + 9), ...op.i32Const(57), ...op.i32Store8,
+      ...op.end,
+      ...op.i32Const(stateAt), ...op.globalSet(1),
+      ...op.i32Const(state.length), ...op.globalSet(2), ...op.i32Const(0),
+    ] }],
+    memory: { min: 1, max: 1 },
+    globals: [{ init: 1024 }, { init: stateAt }, { init: state.length }],
+    exports: abiExports(0),
+    data: [{ offset: registerAt, bytes: register }, { offset: stateAt, bytes: state }],
+  });
+}
+
+async function setup(root: string, readOnly = false, includeImportFault = false) {
   const store = join(root, "store");
   async function stage(m: ReturnType<typeof manifest>, bytes: Uint8Array) {
     const dir = join(root, m.moduleId + "-" + m.version);
@@ -45,6 +73,7 @@ async function setup(root: string, readOnly = false) {
   await stage(owner("org.example.counter-owner", slot, readOnly), scriptedGuest());
   await stage(owner("org.example.independent-owner", otherSlot), scriptedGuest());
   await stage(provider(target, "1.0.0", slot), storeGuest(registration(slot)));
+  if (includeImportFault) await stage(provider(target, "1.0.1", slot), corruptingImportGuest());
   await stage(provider(target, "1.1.0", slot), withCustomPadding(storeGuest(registration(slot)), 4));
   await stage(provider(target, "1.2.0", slot), scriptedGuest({
     register: registration(slot), exportState: '{"count":0}', call: '{"count":0}',
@@ -660,5 +689,66 @@ test("explicit stateful handoff commits only the verified target after candidate
       assert.equal(current.modules.find(row => row.moduleId === target)?.version, "1.0.0");
     } finally { await current.shutdown(); }
     assert.deepEqual(readdirSync(leases), []);
+  } finally { removeOwnedTree(root); }
+});
+
+test("real Wasm source import faults distinguish verified rollback from unresolved recovery", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "cgp-scoped-native-recovery-"));
+  try {
+    const { store, selection } = await setup(root, false, true);
+    const next = await selection("1.4.0");
+    const leases = join(store, ".cgp-store.composition-leases");
+    // 1.2.0 silently ignores imports; 1.0.1 silently corrupts them.
+    for (const [version, outcome] of [
+      ["1.2.0", "rolled-back"], ["1.0.1", "unresolved"],
+    ] as const) {
+      const original = await selection(version);
+      const current = await openLockedWasmBaseline(store, original.profile, original.lock);
+      try {
+        const initial = await captureSave(current.composition);
+        assert.equal(initial.ok, true);
+        // Seed only the independent guest; do not invoke the target's faulty import.
+        assert.equal((await restoreSave(current.composition, {
+          ...initial.document, slices: initial.document.slices.filter(row => row.moduleId === other)
+            .map(row => ({ ...row, payload: { count: 19 } })),
+        })).ok, true);
+        await read(current, slot, 0);
+        await read(current, otherSlot, 19);
+        const fence = beginScopedMaintenance(current.composition, [target]);
+        const before = await captureScopedCheckpoint(current.composition, fence);
+        if (before.status !== "captured") assert.fail(JSON.stringify(before));
+        assert.deepEqual(before.checkpoint.slices, [{ moduleId: target, version: "1.0.0", payload: { count: 0 } }]);
+        const candidate = await prepareLockedWasmReplacement(current, next.profile, next.lock, target);
+        try {
+          const report = await candidate.commitStatefulHandoff(fence, {
+            slotId: slot, cases: [{ input: null, expected: { count: 1 }, expectedTargetPayload: { count: 1 } }],
+          }, before.checkpoint);
+          assert.equal(report.result.status, "stateful-handoff-matched", JSON.stringify(report));
+          assert.equal(report.commit?.status, outcome, JSON.stringify(report));
+          assert.equal(report.candidateLeaseReleased, true);
+          assert.equal(report.candidateAfter.guests, 0);
+          assert.equal(report.candidateAfter.memoryBytes, 0);
+          assert.equal(report.candidateAfter.binaryBytes, 0);
+          assert.deepEqual(readdirSync(leases), [current.leaseId + ".json"]);
+          assert.equal((await callService(current.composition, slot, null)).ok, false);
+          await read(current, otherSlot, 19);
+          if (outcome === "rolled-back") {
+            assert.deepEqual(report.commit, { status: "rolled-back", checkpoint: before.checkpoint, reason: "commit.write-unverified" });
+            assert.deepEqual(await captureScopedCheckpoint(current.composition, fence), before);
+            assert.equal(fence.resume(), true);
+            await read(current, slot, 0);
+          } else {
+            assert.deepEqual(report.commit, { status: "unresolved", reason: "commit.recovery-unverified" });
+            assert.equal(fence.resume(), false);
+            assert.equal((await fence.drain(0)).status, "inactive");
+            assert.equal((await captureScopedCheckpoint(current.composition, fence)).status, "refused");
+            assert.equal((await callService(current.composition, slot, null)).ok, false);
+            await read(current, otherSlot, 19);
+          }
+        } finally { await candidate.discard(); }
+        assert.equal(current.modules.find(row => row.moduleId === target)?.version, version);
+      } finally { await current.shutdown(); }
+      assert.deepEqual(readdirSync(leases), []);
+    }
   } finally { removeOwnedTree(root); }
 });
