@@ -129,7 +129,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     server.listen(options.port, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Console server did not open a TCP port.");
-      console.log("CGP console: http://127.0.0.1:" + address.port);
+      console.log("CMSP console: http://127.0.0.1:" + address.port);
       console.log("Content store: " + (options.storeDirectory ?? process.env.CGP_STORE_DIR ?? ".cgp-store"));
       if (options.profilePath ?? process.env.CGP_PROJECT_PROFILE) console.log("Project profile: " + (options.profilePath ?? process.env.CGP_PROJECT_PROFILE));
       if (options.lockPath ?? process.env.CGP_PROJECT_LOCK) console.log("Project lockfile: " + (options.lockPath ?? process.env.CGP_PROJECT_LOCK));

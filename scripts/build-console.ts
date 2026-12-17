@@ -36,7 +36,7 @@ export async function buildConsole(): Promise<void> {
   // Keep the worker and its imported guest runtime beside app.js.
   copyFileSync(join(root, "src/foundations/wasm-worker-browser.mjs"), join(output, "wasm-worker-browser.mjs"));
   copyFileSync(join(root, "src/foundations/wasm-guest-runtime.mjs"), join(output, "wasm-guest-runtime.mjs"));
-  console.log("CGP console built at " + output);
+  console.log("CMSP console built at " + output);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

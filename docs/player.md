@@ -1,4 +1,4 @@
-# CGP Player
+# CMSP Player
 
 The graphical player is a separate Electron window. It is not the studio and it does not open the authoring workspace.
 
@@ -10,7 +10,7 @@ electron dist/player/main.cjs --export <export-folder>
 
 `npm run player:check` builds that player and drives it on Linux. The check is a window observation. It is not a Windows installation and it does not certify a speaker or a gamepad.
 
-A desktop pack includes `dist/player`. `CGP.exe --play <export-folder>` uses the same window and does not start the studio server. That path was not packed or launched on Windows in the session that added it. `node player.mjs` remains the text player. It needs Node 22. It is not this window and it is not a Windows executable.
+A desktop pack includes `dist/player`. `CMSP.exe --play <export-folder>` uses the same window and does not start the studio server. That path was not packed or launched on Windows in the session that added it. `node player.mjs` remains the text player. It needs Node 22. It is not this window and it is not a Windows executable.
 
 ## Before Run
 

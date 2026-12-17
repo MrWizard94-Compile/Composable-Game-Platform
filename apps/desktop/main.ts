@@ -1,5 +1,5 @@
 /**
- * CGP desktop shell. Electron opens one native window onto the studio.
+ * CMSP desktop shell. Electron opens one native window onto the studio.
  * Closing the window shuts the composition down before any package lease is released.
  * A successful launch of this process is not a Windows installation acceptance.
  */
@@ -27,7 +27,7 @@ const smoke = process.env.CGP_DESKTOP_SMOKE === "1";
 const e2e = process.env.CGP_DESKTOP_E2E === "1";
 
 function desktopLog(message: string): void {
-  const dir = process.env.CGP_DESKTOP_USER_DATA;
+  const dir = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
   if (!dir) return;
   try {
     mkdirSync(dir, { recursive: true });
@@ -38,7 +38,7 @@ function desktopLog(message: string): void {
 }
 
 function writeSmoke(value: unknown): void {
-  const dir = process.env.CGP_DESKTOP_USER_DATA;
+  const dir = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
   if (!dir) return;
   try {
     mkdirSync(dir, { recursive: true });
@@ -51,8 +51,14 @@ function writeSmoke(value: unknown): void {
 desktopLog("execPath " + process.execPath);
 desktopLog("smoke " + String(smoke) + " sandboxSwitch " + String(process.env.CGP_DESKTOP_NO_SANDBOX === "1"));
 
-if (process.env.CGP_DESKTOP_USER_DATA) app.setPath("userData", process.env.CGP_DESKTOP_USER_DATA);
-app.setName("CGP");
+// Keep the existing profile across a productName change. Explicit test roots take priority.
+const profile = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
+if (profile) app.setPath("userData", profile);
+else if (app.isPackaged) {
+  const legacyProfile = join(app.getPath("appData"), "CGP");
+  if (existsSync(legacyProfile)) app.setPath("userData", legacyProfile);
+}
+app.setName("CMSP");
 
 if (!e2e && !smoke && !app.requestSingleInstanceLock()) app.quit();
 
@@ -207,14 +213,14 @@ void app.whenReady().then(async () => {
     const assetDir = join(app.getAppPath(), "dist/player");
     const fallback = join(process.cwd(), "dist/player");
     const assets = existsSync(join(assetDir, "index.html")) ? assetDir : fallback;
-    if (!existsSync(join(assets, "index.html"))) throw new Error("CGP player assets are missing from " + assets + ".");
+    if (!existsSync(join(assets, "index.html"))) throw new Error("CMSP player assets are missing from " + assets + ".");
     await openPlayerWindow(playDir, assets);
     return;
   }
   const located = app.getAppPath();
   desktopLog("appPath " + located);
   const root = [located, join(located, ".."), join(located, "../.."), process.cwd()].find((candidate) => existsSync(join(candidate, "scripts/serve-console.ts")));
-  if (!root) throw new Error("CGP desktop could not find scripts/serve-console.ts from " + located + ".");
+  if (!root) throw new Error("CMSP desktop could not find scripts/serve-console.ts from " + located + ".");
   desktopLog("studioRoot " + root);
   const iconPath = join(root, "assets/brand/icon.png");
   mkdirSync(storeDirectory(), { recursive: true });
@@ -234,7 +240,7 @@ void app.whenReady().then(async () => {
     minWidth: 960,
     minHeight: 640,
     show: false,
-    title: "CGP · Composable Game Platform",
+    title: "CMSP · Composable Modularized Software Platform",
     backgroundColor: "#0B1220",
     icon: iconPath,
     autoHideMenuBar: false,
@@ -329,7 +335,7 @@ void app.whenReady().then(async () => {
       }
       await dialog.showMessageBox(window, {
         type: "error",
-        title: "CGP did not quit",
+        title: "CMSP did not quit",
         message: "The composition is still open, so the package lease was kept.",
         detail: message,
       });
@@ -356,7 +362,7 @@ void app.whenReady().then(async () => {
   }
 
   async function newProject(): Promise<void> {
-    const directory = await chooseDirectory("Choose a folder for the new CGP project");
+    const directory = await chooseDirectory("Choose a folder for the new CMSP project");
     if (!directory) return;
     try {
       const existing = safeOpen(directory);
@@ -366,7 +372,7 @@ void app.whenReady().then(async () => {
           buttons: ["Open it", "Cancel"],
           defaultId: 0,
           cancelId: 1,
-          message: "That folder already has a CGP project.",
+          message: "That folder already has a CMSP project.",
           detail: existing.profilePath,
         });
         if (choice.response !== 0) return;
@@ -377,21 +383,21 @@ void app.whenReady().then(async () => {
     } catch (error) {
       await dialog.showMessageBox(window, {
         type: "error",
-        message: "CGP could not create that project.",
+        message: "CMSP could not create that project.",
         detail: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
   async function openProject(): Promise<void> {
-    const directory = await chooseDirectory("Open a CGP project folder");
+    const directory = await chooseDirectory("Open a CMSP project folder");
     if (!directory) return;
     try {
       await bindProject(openProjectDirectory(directory));
     } catch (error) {
       await dialog.showMessageBox(window, {
         type: "error",
-        message: "CGP could not open that folder.",
+        message: "CMSP could not open that folder.",
         detail: error instanceof Error ? error.message : String(error),
       });
     }
@@ -406,7 +412,7 @@ void app.whenReady().then(async () => {
             void bindProject(openProjectDirectory(directory)).catch((error: unknown) => {
               dialog.showMessageBox(window, {
                 type: "error",
-                message: "CGP could not reopen that project.",
+                message: "CMSP could not reopen that project.",
                 detail: error instanceof Error ? error.message : String(error),
               });
             });
@@ -437,7 +443,7 @@ void app.whenReady().then(async () => {
               })().catch((error: unknown) => {
                 dialog.showMessageBox(window, {
                   type: "error",
-                  message: "CGP did not reload. The package lease was kept.",
+                  message: "CMSP did not reload. The package lease was kept.",
                   detail: error instanceof Error ? error.message : String(error),
                 });
               });
@@ -463,7 +469,7 @@ void app.whenReady().then(async () => {
             click: () => {
               void dialog.showMessageBox(window, {
                 type: "info",
-                title: "CGP shortcuts",
+                title: "CMSP shortcuts",
                 message: "File and window shortcuts",
                 detail: [
                   "Ctrl+N or Cmd+N — new project folder",
@@ -477,12 +483,12 @@ void app.whenReady().then(async () => {
             },
           },
           {
-            label: "About CGP",
+            label: "About CMSP",
             click: () => {
               void dialog.showMessageBox(window, {
                 type: "info",
-                title: "About CGP",
-                message: "Composable Game Platform",
+                title: "About CMSP",
+                message: "Composable Modularized Software Platform",
                 detail: [
                   "Wizard Productions AI Studio",
                   "Human-directed · AI-assisted",

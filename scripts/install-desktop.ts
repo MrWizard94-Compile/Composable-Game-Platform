@@ -1,9 +1,9 @@
 /**
- * Installs the NSIS setup, smoke-launches the installed CGP.exe, then uninstalls it.
+ * Installs the NSIS setup, smoke-launches the installed CMSP.exe, then uninstalls it.
  * A non-zero exit is a failed sequence. This does not set CGP_DESKTOP_NO_SANDBOX.
  * It is Windows CI evidence, not physical acceptance on a Human Director machine.
  *
- * node --experimental-strip-types scripts/install-desktop.ts <CGP-setup.exe> <install-dir> <diagnostics-dir>
+ * node --experimental-strip-types scripts/install-desktop.ts <CMSP-setup.exe> <install-dir> <diagnostics-dir>
  */
 
 import { spawnSync } from "node:child_process";
@@ -37,9 +37,9 @@ mkdirSync(diagnostics, { recursive: true });
 mkdirSync(installDir, { recursive: true });
 
 const installCode = run(setup, ["/S", "/D=" + installDir], "install.log");
-const exe = join(installDir, "CGP.exe");
+const exe = join(installDir, "CMSP.exe");
 if (installCode !== 0 || !existsSync(exe)) {
-  finish(false, "The installer did not leave CGP.exe in " + installDir + ".");
+  finish(false, "The installer did not leave CMSP.exe in " + installDir + ".");
 }
 
 const shortcuts = shortcutReport();
@@ -63,7 +63,7 @@ const gone = waitUntilGone(exe, 30000);
 const shortcutOk = shortcuts.some((row) => row.found && row.path.includes("Start Menu"));
 const ok = installCode === 0 && smokeCode === 0 && uninstallCode === 0 && gone && shortcutOk;
 const reason = ok
-  ? "Installed CGP.exe, smoke launched it, and the uninstaller removed it."
+  ? "Installed CMSP.exe, smoke launched it, and the uninstaller removed it."
   : "Install sequence failed. install=" + installCode + " smoke=" + smokeCode + " uninstall=" + uninstallCode + " exeGone=" + gone + " startMenu=" + shortcutOk;
 finish(ok, reason);
 
@@ -87,10 +87,10 @@ function shortcutReport(): { path: string; found: boolean }[] {
   const appData = process.env.APPDATA ?? "";
   const programData = process.env.ProgramData ?? "";
   const rows = [
-    join(home, "Desktop", "CGP.lnk"),
-    join(home, "OneDrive", "Desktop", "CGP.lnk"),
-    join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "CGP.lnk"),
-    join(programData, "Microsoft", "Windows", "Start Menu", "Programs", "CGP.lnk"),
+    join(home, "Desktop", "CMSP.lnk"),
+    join(home, "OneDrive", "Desktop", "CMSP.lnk"),
+    join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "CMSP.lnk"),
+    join(programData, "Microsoft", "Windows", "Start Menu", "Programs", "CMSP.lnk"),
   ].map((path) => ({ path, found: path.length > 0 && existsSync(path) }));
   writeFileSync(join(diagnostics, "shortcuts.txt"), rows.map((row) => (row.found ? "found " : "missing ") + row.path).join("\n") + "\n");
   return rows;

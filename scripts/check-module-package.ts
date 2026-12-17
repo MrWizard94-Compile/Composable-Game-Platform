@@ -16,7 +16,7 @@ if (invoked) {
     process.exit(1);
   }
 
-  console.log(result.package.moduleId + "@" + result.package.version + " is a valid CGP package.");
+  console.log(result.package.moduleId + "@" + result.package.version + " is a valid CMSP package.");
   console.log("Runtime: " + result.package.descriptor.runtime.kind);
   console.log("Package tree: " + result.package.packageTreeProfile + " " + result.package.packageTreeDigest);
   console.log("Artifact: " + result.package.artifactDigest);

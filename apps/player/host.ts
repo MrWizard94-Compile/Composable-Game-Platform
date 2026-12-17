@@ -26,7 +26,7 @@ export async function openPlayerWindow(exportDir: string, assetDir: string): Pro
     minWidth: 640,
     minHeight: 480,
     show: false,
-    title: "CGP Player",
+    title: "CMSP Player",
     backgroundColor: "#0B1220",
     autoHideMenuBar: true,
     webPreferences: {

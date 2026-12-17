@@ -278,7 +278,7 @@ void (async () => {
     return;
   }
   const inspected = await bridge.inspect();
-  if (title && inspected.name) title.textContent = "CGP Player · " + inspected.name;
+  if (title && inspected.name) title.textContent = "CMSP Player · " + inspected.name;
   if (inspected.error || inspected.ok === false) {
     if (trust) trust.textContent = "Export refused before import.";
     say(inspected.error ?? "Export is invalid.");

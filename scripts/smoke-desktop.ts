@@ -1,5 +1,5 @@
 /**
- * Launches a packaged CGP executable and prints its smoke record.
+ * Launches a packaged CMSP executable and prints its smoke record.
  * A missing record or ok:false is a failure. This does not disable the Electron sandbox.
  */
 

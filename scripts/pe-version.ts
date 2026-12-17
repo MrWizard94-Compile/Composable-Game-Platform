@@ -14,10 +14,10 @@ export type WindowsExecutableIdentity = {
   hasGroupIcon: boolean;
 };
 
-export const CGP_WINDOWS_PRODUCT = "CGP";
+export const CGP_WINDOWS_PRODUCT = "CMSP";
 export const CGP_WINDOWS_COMPANY = "Wizard Productions AI Studio";
-export const CGP_WINDOWS_DESCRIPTION = "Composable Game Platform desktop shell";
-export const CGP_WINDOWS_COPYRIGHT = "Copyright Wizard Productions AI Studio. Composable Game Platform desktop shell.";
+export const CGP_WINDOWS_DESCRIPTION = "Composable Modularized Software Platform desktop shell";
+export const CGP_WINDOWS_COPYRIGHT = "Copyright Wizard Productions AI Studio. Composable Modularized Software Platform desktop shell.";
 export const CGP_WINDOWS_VERSION = "0.5.0";
 
 const RT_ICON = 3;
@@ -72,7 +72,7 @@ export function assertCgpWindowsExecutable(exe: Buffer, icon: Buffer): WindowsEx
   if (!versionMatches(identity.productVersion) || !versionMatches(identity.strings.ProductVersion)) problems.push("ProductVersion is " + identity.productVersion + " / " + JSON.stringify(identity.strings.ProductVersion ?? ""));
   if (!identity.hasGroupIcon || identity.iconPayloads.length < 1) problems.push("icon resource is missing");
   const sample = iconImageSample(icon);
-  if (!identity.iconPayloads.some((payload) => payload.includes(sample))) problems.push("icon resource does not contain the CGP icon image");
+  if (!identity.iconPayloads.some((payload) => payload.includes(sample))) problems.push("icon resource does not contain the CMSP icon image");
   if (problems.length > 0) {
     throw new Error("Windows executable resource check failed: " + problems.join("; ") + ". Present strings: " + Object.keys(identity.strings).join(", ") + ". This is not a signature check.");
   }

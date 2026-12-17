@@ -1,4 +1,4 @@
-# CGP Module Package Format v1
+# CMSP Module Package Format v1
 
 This document records the first executable implementation of the accepted package contract in ADR 0017.
 
@@ -8,7 +8,7 @@ The normative logical package is a directory containing regular files. The local
 
 Every release contains:
 
-- `manifest.json`, validated by the existing closed CGP manifest schema;
+- `manifest.json`, validated by the existing closed CMSP manifest schema;
 - `cgp-package.json`, validated by the closed descriptor schema below;
 - exactly one selected runtime entrypoint.
 

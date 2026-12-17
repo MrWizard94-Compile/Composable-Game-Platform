@@ -165,7 +165,7 @@ export async function writeGameExport(
     recover(parent, name, dest);
     const existing = classify(dest);
     if (existing !== "missing" && existing !== "dir") throw new Error("Export path is not a real directory.");
-    if (existing === "dir" && !replace) throw new Error("Export destination already exists. Pass overwrite to replace that CGP export.");
+    if (existing === "dir" && !replace) throw new Error("Export destination already exists. Pass overwrite to replace that CMSP export.");
     mkdirSync(stage);
     await buildInto(stage, { ...spec, actions });
     verifyExport(stage);
@@ -260,7 +260,7 @@ async function buildInto(
     }),
     entry: "player.mjs",
     runtime: "node22",
-    note: "node player.mjs needs Node 22 and is not a Windows executable. CGP Player opens this folder with --export, or the desktop build opens it with --play. Neither opens the studio. Package JavaScript runs only after Run, in-process, and is not a sandbox.",
+    note: "node player.mjs needs Node 22 and is not a Windows executable. CMSP Player opens this folder with --export, or the desktop build opens it with --play. Neither opens the studio. Package JavaScript runs only after Run, in-process, and is not a sandbox.",
   };
   const resources = spec.modules.flatMap((item) => (item.resources ?? []).map((resource) => ({
     moduleId: item.moduleId,
@@ -456,7 +456,7 @@ function recover(parent: string, name: string, dest: string): void {
   if (backupKind !== "dir") throw new Error("Export backup is not a directory.");
   const destKind = classify(dest);
   if (destKind === "missing") {
-    if (!isExportDir(backup)) throw new Error("Export backup is not a CGP export.");
+    if (!isExportDir(backup)) throw new Error("Export backup is not a CMSP export.");
     renameSync(backup, dest);
     return;
   }

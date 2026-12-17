@@ -11,9 +11,9 @@ const sha = "a".repeat(40);
 function writeQualified(root: string, portable: string): void {
   mkdirSync(join(root, "diagnostics/portable"), { recursive: true });
   mkdirSync(join(root, "diagnostics/install"), { recursive: true });
-  writeFileSync(join(root, "CGP-portable.exe"), portable);
-  writeFileSync(join(root, "CGP-setup.exe"), "setup");
-  const lines = ["CGP-portable.exe", "CGP-setup.exe"].map((name) => {
+  writeFileSync(join(root, "CMSP-portable.exe"), portable);
+  writeFileSync(join(root, "CMSP-setup.exe"), "setup");
+  const lines = ["CMSP-portable.exe", "CMSP-setup.exe"].map((name) => {
     const hex = createHash("sha256").update(read(root, name)).digest("hex");
     return hex + "  " + name;
   });
@@ -26,7 +26,7 @@ function writeQualified(root: string, portable: string): void {
 }
 
 function read(root: string, name: string): Buffer {
-  return Buffer.from(name === "CGP-portable.exe" ? "portable-bytes" : "setup");
+  return Buffer.from(name === "CMSP-portable.exe" ? "portable-bytes" : "setup");
 }
 
 test("windows release qualification recomputes hashes and requires both smoke records", () => {
@@ -34,7 +34,7 @@ test("windows release qualification recomputes hashes and requires both smoke re
   try {
     writeQualified(root, "portable-bytes");
     assert.doesNotThrow(() => qualifyWindowsRelease(root, sha));
-    writeFileSync(join(root, "CGP-portable.exe"), "tampered");
+    writeFileSync(join(root, "CMSP-portable.exe"), "tampered");
     assert.throws(() => qualifyWindowsRelease(root, sha), /SHA-256 mismatch/);
     writeQualified(root, "portable-bytes");
     writeFileSync(join(root, "diagnostics/portable/smoke.json"), JSON.stringify({ ok: false }) + "\n");
@@ -50,11 +50,11 @@ test("windows release qualification recomputes hashes and requires both smoke re
     const published = join(root, "published");
     mkdirSync(published);
     writeFileSync(join(published, "SHA256SUMS"), readFileSync(join(root, "SHA256SUMS")));
-    writeFileSync(join(published, "CGP-portable.exe"), "portable-bytes");
-    writeFileSync(join(published, "CGP-setup.exe"), "setup");
+    writeFileSync(join(published, "CMSP-portable.exe"), "portable-bytes");
+    writeFileSync(join(published, "CMSP-setup.exe"), "setup");
     assert.doesNotThrow(() => publishedReleaseMatches(root, published));
-    writeFileSync(join(published, "CGP-portable.exe"), "other-bytes");
-    assert.throws(() => publishedReleaseMatches(root, published), /Published CGP-portable.exe/);
+    writeFileSync(join(published, "CMSP-portable.exe"), "other-bytes");
+    assert.throws(() => publishedReleaseMatches(root, published), /Published CMSP-portable.exe/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

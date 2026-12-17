@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
-  <title id="title">CGP platform mark</title>
+  <title id="title">CMSP platform mark</title>
   <desc id="desc">An open modular hexagonal form with linked paths around a central core.</desc>
   <defs>
     <linearGradient id="cgp-blue" x1="18" y1="12" x2="104" y2="108" gradientUnits="userSpaceOnUse"><stop stop-color="#48D7FF"/><stop offset=".52" stop-color="#159BFF"/><stop offset="1" stop-color="#8B72FF"/></linearGradient>

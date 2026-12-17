@@ -20,4 +20,4 @@ await esbuild.build({
   external: ["electron"],
   logLevel: "info",
 });
-console.log("CGP desktop shell built at " + outfile);
+console.log("CMSP desktop shell built at " + outfile);

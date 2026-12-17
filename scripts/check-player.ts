@@ -1,5 +1,5 @@
 /**
- * Opens the CGP Player window on a sealed export.
+ * Opens the CMSP Player window on a sealed export.
  * A passing run is a Linux window observation, not a Windows executable and not a physical install.
  * CGP_DESKTOP_NO_SANDBOX stays unset. Root launches pass Electron's own --no-sandbox argv, the same way the desktop check does.
  */
@@ -99,7 +99,7 @@ try {
   assert.equal(runDisabled, true);
   await page.screenshot({ path: join(evidence, "player-refused.png") });
   const title = await refused.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle() ?? "");
-  assert.equal(title, "CGP Player");
+  assert.equal(title, "CMSP Player");
 } finally {
   if (refused.process().exitCode === null) await refused.close();
 }
@@ -146,7 +146,7 @@ try {
     const contents = win?.webContents as { getLastWebPreferences?: () => { sandbox?: boolean } } | undefined;
     return { title: win?.getTitle() ?? "", sandbox: contents?.getLastWebPreferences?.().sandbox ?? null };
   });
-  assert.equal(prefs.title, "CGP Player");
+  assert.equal(prefs.title, "CMSP Player");
   if (prefs.sandbox !== null) assert.equal(prefs.sandbox, true);
   console.log("player window " + JSON.stringify(prefs));
   await page.click("#stop").catch(() => undefined);
@@ -169,4 +169,4 @@ try {
   if (cleanup) throw cleanup;
 }
 
-console.log("CGP player window observed. Evidence: " + evidence);
+console.log("CMSP player window observed. Evidence: " + evidence);

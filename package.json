@@ -1,5 +1,5 @@
 {
-  "name": "composable-game-platform",
+  "name": "composable-modularized-software-platform",
   "private": true,
   "type": "module",
   "description": "Composable Modularized Software Platform (CMSP): a domain-neutral module host. Separate from STRATA.",

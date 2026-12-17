@@ -33,7 +33,7 @@ type ProjectInfo = {
 type SessionModule = { moduleId: string; version: string; runtime: string; byteLength: number; manifest: ModulePackage["manifest"] };
 
 const app = document.querySelector<HTMLDivElement>("#app");
-if (!app) throw new Error("CGP console root element #app was not found.");
+if (!app) throw new Error("CMSP console root element #app was not found.");
 let activeView: View = "overview";
 let selectedProfileId = new URLSearchParams(location.search).get("profile") ?? "proof";
 let activeComposition: CompositionResult | undefined;
@@ -325,7 +325,7 @@ const VIEW_COPY: Record<View, { eyebrow: string; title: string; description: str
   play: { eyebrow: "Workspace", title: "Runtime", description: "The studio calls runtime slots supplied by the composition. It does not select a game by module id." },
   world: { eyebrow: "Workspace", title: "World", description: "Edit a cgp.scene/1 document. Play uses the open project's locked modules when they provide cgp.scene. More than one provider must be chosen explicitly. The editor does not name a shipped game." },
   profiles: { eyebrow: "Workspace", title: "Composition profiles", description: "Choose an exact set of module versions. Profiles do not upgrade or select versions automatically." },
-  modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CGP checkout." },
+  modules: { eyebrow: "Workspace", title: "Module catalog", description: "Browse the module examples bundled with this CMSP checkout." },
   composition: { eyebrow: "Workspace", title: "Composition", description: "Resolve a profile through Foundations and inspect its modules, slots, dependencies, and runtime state." },
   catalog: { eyebrow: "Workspace", title: "Bundled catalog", description: "Inspect the example modules compiled into this console build." },
   store: { eyebrow: "Workspace", title: "Local package store", description: "Inspect registered immutable releases, verify stored bytes, and register validated staging snapshots." },
@@ -346,7 +346,7 @@ function renderShell() {
   const copy = shellCopy();
   const nav = (section: "workspace" | "system") => NAV.filter((item) => item.section === section).map((item) => '<button class="nav-button" type="button" data-view="' + item.id + '" aria-current="' + (activeView === item.id ? "page" : "false") + '">' + icon(item.icon) + "<span>" + item.label + "</span></button>").join("");
   const state = statusOf(activeComposition);
-  app!.innerHTML = '<header class="topbar"><a class="brand-lockup" href="/" aria-label="CGP overview"><img src="/assets/brand/logo-lockup.svg" alt="CGP \u2014 Composable Game Platform"></a><div class="topbar-right"><span class="environment-chip"><span class="environment-dot"></span>Local console</span><span class="version-chip">Foundations API 1.0.0</span></div></header><div class="workspace"><aside class="sidebar" aria-label="Main navigation"><div><p class="nav-section-label">Workspace</p><nav class="nav-list" aria-label="Workspace">' + nav("workspace") + '</nav></div><div><p class="nav-section-label">System</p><nav class="nav-list" aria-label="System">' + nav("system") + '</nav></div><div class="sidebar-foot"><strong>Composable Game Platform</strong>Modular \xB7 Deterministic \xB7 Extensible</div></aside><main class="main-content"><section class="page-heading"><div><p class="eyebrow">' + copy.eyebrow + "</p><h1>" + copy.title + '</h1><p class="page-subtitle">' + copy.description + '</p></div><div class="heading-actions"><span class="cgp-badge ' + statusClass(state) + '" id="runtime-state" data-state="' + state.toLowerCase().replace(/\s+/g, "-") + '">' + state + '</span><button class="cgp-button cgp-button--primary" type="button" data-action="compose" ' + (busy ? "disabled" : "") + ">" + (busy ? "Composing\u2026" : "Recompose") + '</button></div></section><section id="view-content" aria-live="polite">' + renderView() + '</section><footer class="footer-line"><span>CGP \xB7 Local browser console</span><span>Modular \xB7 Deterministic \xB7 Extensible</span></footer></main></div>';
+  app!.innerHTML = '<header class="topbar"><a class="brand-lockup" href="/" aria-label="CMSP overview"><img src="/assets/brand/logo-lockup.svg" alt="CMSP \u2014 Composable Modularized Software Platform"></a><div class="topbar-right"><span class="environment-chip"><span class="environment-dot"></span>Local console</span><span class="version-chip">Foundations API 1.0.0</span></div></header><div class="workspace"><aside class="sidebar" aria-label="Main navigation"><div><p class="nav-section-label">Workspace</p><nav class="nav-list" aria-label="Workspace">' + nav("workspace") + '</nav></div><div><p class="nav-section-label">System</p><nav class="nav-list" aria-label="System">' + nav("system") + '</nav></div><div class="sidebar-foot"><strong>Composable Modularized Software Platform</strong>Modular \xB7 Deterministic \xB7 Extensible</div></aside><main class="main-content"><section class="page-heading"><div><p class="eyebrow">' + copy.eyebrow + "</p><h1>" + copy.title + '</h1><p class="page-subtitle">' + copy.description + '</p></div><div class="heading-actions"><span class="cgp-badge ' + statusClass(state) + '" id="runtime-state" data-state="' + state.toLowerCase().replace(/\s+/g, "-") + '">' + state + '</span><button class="cgp-button cgp-button--primary" type="button" data-action="compose" ' + (busy ? "disabled" : "") + ">" + (busy ? "Composing\u2026" : "Recompose") + '</button></div></section><section id="view-content" aria-live="polite">' + renderView() + '</section><footer class="footer-line"><span>CMSP \xB7 Local browser console</span><span>Modular \xB7 Deterministic \xB7 Extensible</span></footer></main></div>';
 }
 function renderOverview() {
   const result = activeComposition;
@@ -424,14 +424,14 @@ function renderSettings() {
     ["Border", "#2A405F"],
     ["Primary text", "#EDF5FF"],
     ["Muted text", "#A9BCD6"],
-    ["CGP blue", "#20B7F4"],
-    ["CGP cyan", "#55D9FF"],
-    ["CGP violet", "#8B72F5"],
+    ["CMSP blue", "#20B7F4"],
+    ["CMSP cyan", "#55D9FF"],
+    ["CMSP violet", "#8B72F5"],
     ["Success", "#2BC77A"],
     ["Warning", "#F2B84B"],
     ["Error", "#F16C75"]
   ];
-  return '<article class="cgp-panel" style="margin-bottom:16px"><div class="panel-heading"><div><h2>CGP color tokens</h2><p>Palette used by the logo, component stylesheet, and console.</p></div></div><div class="panel-body"><div class="token-grid">' + tokens.map((item) => '<div class="token-item"><span class="token-swatch" style="background:' + item[1] + '"></span><div><div class="token-name">' + item[0] + '</div><div class="token-value">' + item[1] + "</div></div></div>").join("") + '</div></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Runtime boundaries</h2><p>What this console actually runs</p></div></div><div class="panel-body"><div class="detail-list"><div class="detail-row"><span class="detail-label">Host</span><strong class="detail-value">Foundations 1.0.0</strong></div><div class="detail-row"><span class="detail-label">JavaScript modules</span><strong class="detail-value">Trusted in-process</strong></div><div class="detail-row"><span class="detail-label">WebAssembly modules</span><strong class="detail-value">Browser Worker isolate</strong></div><div class="detail-row"><span class="detail-label">Console storage</span><strong class="detail-value">Profile, lockfile, and game save beside the profile</strong></div><div class="detail-row"><span class="detail-label">Package acquisition</span><strong class="detail-value">Register a staging directory into the local store</strong></div><div class="detail-row"><span class="detail-label">Stored JavaScript</span><strong class="detail-value">Verified module.mjs bytes in this page. Not a sandbox.</strong></div><div class="detail-row"><span class="detail-label">Node JavaScript on Windows and macOS</span><strong class="detail-value">Still refused before a lease. This page does not change that.</strong></div></div></div></article>';
+  return '<article class="cgp-panel" style="margin-bottom:16px"><div class="panel-heading"><div><h2>CMSP color tokens</h2><p>Palette used by the logo, component stylesheet, and console.</p></div></div><div class="panel-body"><div class="token-grid">' + tokens.map((item) => '<div class="token-item"><span class="token-swatch" style="background:' + item[1] + '"></span><div><div class="token-name">' + item[0] + '</div><div class="token-value">' + item[1] + "</div></div></div>").join("") + '</div></div></article><article class="cgp-panel"><div class="panel-heading"><div><h2>Runtime boundaries</h2><p>What this console actually runs</p></div></div><div class="panel-body"><div class="detail-list"><div class="detail-row"><span class="detail-label">Host</span><strong class="detail-value">Foundations 1.0.0</strong></div><div class="detail-row"><span class="detail-label">JavaScript modules</span><strong class="detail-value">Trusted in-process</strong></div><div class="detail-row"><span class="detail-label">WebAssembly modules</span><strong class="detail-value">Browser Worker isolate</strong></div><div class="detail-row"><span class="detail-label">Console storage</span><strong class="detail-value">Profile, lockfile, and game save beside the profile</strong></div><div class="detail-row"><span class="detail-label">Package acquisition</span><strong class="detail-value">Register a staging directory into the local store</strong></div><div class="detail-row"><span class="detail-label">Stored JavaScript</span><strong class="detail-value">Verified module.mjs bytes in this page. Not a sandbox.</strong></div><div class="detail-row"><span class="detail-label">Node JavaScript on Windows and macOS</span><strong class="detail-value">Still refused before a lease. This page does not change that.</strong></div></div></div></article>';
 }
 function renderStore() {
   const entries = storeEntries.length ? storeEntries.map((entry2) => '<tr><td><span class="table-primary">' + esc(entry2.moduleId) + '</span><span class="table-secondary">' + esc(entry2.version) + "</span></td><td>" + esc(entry2.runtime) + '</td><td><span class="digest-text">' + esc(entry2.packageTreeDigest) + '</span><span class="table-secondary">Artifact ' + esc(entry2.artifactDigest) + "</span></td><td>" + entry2.files.length + "</td></tr>").join("") : '<tr><td colspan="4">No packages are registered in this local store yet.</td></tr>';
@@ -1196,7 +1196,7 @@ async function exportScene(): Promise<void> {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!message.includes("Confirm replacement")) throw error;
-      const accepted = window.confirm("Replace the previous CGP export in this folder? CGP-owned files are replaced. Other files stay. If one of your files uses an export file name, the export stops.");
+      const accepted = window.confirm("Replace the previous CMSP export in this folder? CMSP-owned files are replaced. Other files stay. If one of your files uses an export file name, the export stops.");
       if (!accepted) {
         sceneNote = "Export was not replaced.";
         render();
@@ -1207,7 +1207,7 @@ async function exportScene(): Promise<void> {
         body: JSON.stringify({ ...payload, replaceOwned: true }),
       });
     }
-    sceneNote = "Exported a standalone player at " + (result.path ?? "the project export folder") + ". CGP-owned export files were written. Other files in that folder were left in place.";
+    sceneNote = "Exported a standalone player at " + (result.path ?? "the project export folder") + ". CMSP-owned export files were written. Other files in that folder were left in place.";
   } catch (error) {
     sceneNote = error instanceof Error ? error.message : String(error);
   }

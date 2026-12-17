@@ -22,7 +22,7 @@ function sourceFor(version: string, mark: string): { manifest: string; module: s
     manifest: JSON.stringify({
       moduleId: "org.example.range",
       name: "Range",
-      description: "Separately authored scene provider. Not part of the CGP catalog.",
+      description: "Separately authored scene provider. Not part of the CMSP catalog.",
       version,
       moduleApi: ">=1.0.0 <2.0.0",
       requires: [{ capability: "runtime.shell", version: "^1.0.0" }],

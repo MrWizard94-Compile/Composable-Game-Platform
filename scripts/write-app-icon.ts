@@ -1,5 +1,5 @@
 /**
- * Writes the CGP window icon. Original mark: a navy rounded tile and a cyan fold.
+ * Writes the CMSP window icon. Original mark: a navy rounded tile and a cyan fold.
  * Not a substitute for a Windows installer.
  */
 

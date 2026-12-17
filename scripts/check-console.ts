@@ -140,7 +140,7 @@ try {
   await page.getByText("Updated lockfile for org.example.console-project (2 packages).").waitFor();
 
   assert.deepEqual(errors, []);
-  console.log("CGP console browser check passed (bundled composition, local store, project lock, byte verification).");
+  console.log("CMSP console browser check passed (bundled composition, local store, project lock, byte verification).");
 } finally {
   if (browser) await browser.close();
   if (server?.listening) {

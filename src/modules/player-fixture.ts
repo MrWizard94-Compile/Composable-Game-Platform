@@ -86,7 +86,7 @@ export const implementation = {
 export const YARD_MANIFEST = {
   moduleId: YARD_ID,
   name: "Yard",
-  description: "Separately authored scene provider. Not part of the CGP catalog.",
+  description: "Separately authored scene provider. Not part of the CMSP catalog.",
   version: "1.0.0",
   moduleApi: ">=1.0.0 <2.0.0",
   requires: [{ capability: "runtime.shell", version: "^1.0.0" }],

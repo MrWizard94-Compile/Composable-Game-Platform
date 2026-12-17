@@ -1,6 +1,6 @@
 # Status
 
-**Product direction:** Composable Modularized Software Platform (CMSP), formerly CGP. Existing identifiers remain compatible. [ADR 0021](adr/0021-cmsp-identity-and-module-impact.md) records the scoped name migration and declared module impact analysis.
+**Product direction:** Composable Modularized Software Platform (CMSP), formerly CGP. See [CMSP migration](CMSP.md) for new executable names and retained project identifiers. [ADR 0021](adr/0021-cmsp-identity-and-module-impact.md) records the scoped name migration and declared module impact analysis.
 
 **Platform qualification:** Windows and Linux are mandatory; macOS is deferred/best-effort and unqualified. [ADR 0028](adr/0028-platform-qualification-scope.md) records the Director-approved scope and remaining evidence obligations. Existing macOS compatibility code and fail-closed activation behavior are retained.
 

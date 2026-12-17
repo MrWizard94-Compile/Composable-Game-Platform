@@ -27,7 +27,7 @@ The starter folder above is an in-repository authoring example; it is not a publ
 
 ## Authoring surface
 
-An optional `authoring.json` beside the release files describes controls. CGP does not import it. The format is `cgp.authoring/1`. Unknown fields are rejected. Discovery skips a document that does not validate. The studio renders labels as text. It does not pass the document to the runtime as HTML, CSS, or script.
+An optional `authoring.json` beside the release files describes controls. CMSP does not import it. The format is `cgp.authoring/1`. Unknown fields are rejected. Discovery skips a document that does not validate. The studio renders labels as text. It does not pass the document to the runtime as HTML, CSS, or script.
 
 ~~~json
 {

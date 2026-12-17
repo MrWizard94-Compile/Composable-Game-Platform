@@ -8,8 +8,8 @@ import {
 
 const iconPayload = Buffer.from("CGPICONIMAGE0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd");
 
-test("reads CGP VERSIONINFO, architecture, and icon bytes from a PE", () => {
-  const exe = buildPe({ fileDescription: "CGP" });
+test("reads CMSP VERSIONINFO, architecture, and icon bytes from a PE", () => {
+  const exe = buildPe({ fileDescription: "CMSP" });
   const identity = assertCgpWindowsExecutable(exe, fakeIco(iconPayload));
   assert.equal(identity.machine, "x64");
   assert.equal(identity.fileVersion, "0.5.0.0");
@@ -24,11 +24,11 @@ test("rejects Electron's original file description instead of treating any strin
   assert.throws(() => assertCgpWindowsExecutable(exe, fakeIco(iconPayload)), /FileDescription/);
   const identity = readWindowsExecutable(exe);
   assert.equal(identity.strings.FileDescription, "Electron");
-  assert.equal(identity.strings.ProductName, "CGP");
+  assert.equal(identity.strings.ProductName, "CMSP");
 });
 
 test("rejects an executable without a version resource", () => {
-  const exe = buildPe({ fileDescription: "CGP" });
+  const exe = buildPe({ fileDescription: "CMSP" });
   exe.writeUInt32LE(0, 0x80 + 24 + 112 + 16);
   assert.throws(() => readWindowsExecutable(exe), /no resource section/);
 });
@@ -39,8 +39,8 @@ test("reads the VERSIONINFO layout electron-builder writes through resedit", asy
   info.setFileVersion("0.5.0");
   info.setProductVersion("0.5.0.0");
   info.setStringValues({ lang: 0x0409, codepage: 1200 }, {
-    FileDescription: "CGP",
-    ProductName: "CGP",
+    FileDescription: "CMSP",
+    ProductName: "CMSP",
     CompanyName: "Wizard Productions AI Studio",
     LegalCopyright: CGP_WINDOWS_COPYRIGHT,
     FileVersion: "0.5.0",
@@ -48,7 +48,7 @@ test("reads the VERSIONINFO layout electron-builder writes through resedit", asy
   });
   const entries: { bin: ArrayBuffer }[] = [];
   info.outputToResourceEntries(entries as never);
-  const identity = assertCgpWindowsExecutable(buildPe({ fileDescription: "CGP", version: Buffer.from(entries[0].bin) }), fakeIco(iconPayload));
+  const identity = assertCgpWindowsExecutable(buildPe({ fileDescription: "CMSP", version: Buffer.from(entries[0].bin) }), fakeIco(iconPayload));
   assert.equal(identity.fileVersion, "0.5.0.0");
   assert.equal(identity.productVersion, "0.5.0.0");
   assert.equal(identity.strings.FileVersion, "0.5.0");
@@ -155,7 +155,7 @@ function versionResource(fileDescription: string): Buffer {
     stringNode("FileDescription", fileDescription),
     stringNode("FileVersion", "0.5.0.0"),
     stringNode("LegalCopyright", CGP_WINDOWS_COPYRIGHT),
-    stringNode("ProductName", "CGP"),
+    stringNode("ProductName", "CMSP"),
     stringNode("ProductVersion", "0.5.0.0"),
   ]);
   const table = container("040904B0", strings);

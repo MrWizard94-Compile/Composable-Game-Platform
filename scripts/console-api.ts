@@ -670,7 +670,7 @@ export function createConsoleApiHandler(options: ConsoleApiOptions = {}) {
             if (body.replaceOwned !== true) {
               json(response, 409, {
                 ok: false,
-                error: "Export destination already exists. Confirm replacement of the CGP-owned export files. Files that are not part of the export stay.",
+                error: "Export destination already exists. Confirm replacement of the CMSP-owned export files. Files that are not part of the export stay.",
               });
               return;
             }

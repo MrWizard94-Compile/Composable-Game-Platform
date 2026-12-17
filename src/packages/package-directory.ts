@@ -232,7 +232,7 @@ async function validateJavaScriptEntry(path: string): Promise<string[]> {
             }
             return {
               errors: [{
-                text: "CGP format v1 permits only static imports with node: specifiers; refused " +
+                text: "CMSP format v1 permits only static imports with node: specifiers; refused " +
                   args.kind + " for \"" + args.path + "\".",
               }],
             };

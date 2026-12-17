@@ -41,4 +41,4 @@ await esbuild.build({
   logLevel: "silent",
 });
 cpSync(resolve(root, "apps/player/index.html"), resolve(out, "index.html"));
-console.log("CGP player built at " + out);
+console.log("CMSP player built at " + out);

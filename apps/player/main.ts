@@ -16,11 +16,12 @@ function assetDirectory(): string {
 
 if (process.env.CGP_DESKTOP_NO_SANDBOX === "1") app.commandLine.appendSwitch("no-sandbox");
 
-app.setName("CGP Player");
-if (process.env.CGP_PLAYER_USER_DATA) app.setPath("userData", process.env.CGP_PLAYER_USER_DATA);
+app.setName("CMSP Player");
+const profile = process.env.CMSP_PLAYER_USER_DATA ?? process.env.CGP_PLAYER_USER_DATA;
+if (profile) app.setPath("userData", profile);
 
 void app.whenReady().then(async () => {
-  if (!exportDir) throw new Error("CGP Player needs --export <folder>.");
+  if (!exportDir) throw new Error("CMSP Player needs --export <folder>.");
   await openPlayerWindow(exportDir, assetDirectory());
 }).catch((error: unknown) => {
   console.error(error instanceof Error ? error.stack ?? error.message : String(error));

@@ -4,7 +4,7 @@ Formerly Composable Game Platform (CGP). A domain-neutral host for independently
 
 Lantern Court is the first reference game. It is assembled from modules on the simulation ledger. The Play view in the console launches it. Rules and controls are in [docs/games/lantern-court.md](docs/games/lantern-court.md).
 
-This repository is separate from STRATA. Existing CGP interfaces, package identifiers and executable branding remain compatible during the name migration. See [ADR 0021](docs/adr/0021-cmsp-identity-and-module-impact.md) for the migration boundary and the read-only module impact API.
+See the [CMSP migration guide](docs/CMSP.md) for upgrade paths and stable project identifiers. This repository is separate from STRATA.
 
 **Platform scope:** Windows and Linux are the required qualification targets. macOS compatibility is best-effort and unqualified; no supported-build, installer, or compatibility guarantee. Portable implementation and existing safety checks are retained. See [ADR 0028](docs/adr/0028-platform-qualification-scope.md).
 
@@ -12,7 +12,7 @@ This repository is separate from STRATA. Existing CGP interfaces, package identi
 
 The [qualified replacement rehearsal](docs/adr/0022-qualified-replacement-rehearsal.md) checks one release change and transfers a checkpoint into a disposable candidate while the original composition stays available. R1 passed 365 canonical tests. [R2 exact-lock isolated rehearsal](docs/adr/0023-exact-lock-isolated-replacement.md) is a staging candidate using verified Wasm package activations and bounded resources. [R3 matched service trials](docs/adr/0024-matched-service-behavior-trial.md) extend the candidate handle with independent expected outputs, final-state verification and paired latency samples. [R4 versioned state migration](docs/adr/0025-explicit-versioned-state-migration.md) is a candidate for explicit lossless field renames across a selected module's save-schema versions. None of these stages authorizes live replacement or production cutover.
 
-## CGP browser console
+## CMSP browser console
 
 Run the branded local console against a local content store and a project profile:
 
@@ -118,7 +118,7 @@ npm run store:leases -- --store ./out/cgp-store --action release-abandoned --app
 
 Stale leases are not reclaimed automatically. See [Study 009](docs/studies/cgp/009-composition-leases.md).
 
-See [the CGP visual identity guide](assets/brand/README.md) for marks, icons, palette, and component usage.
+See [the CMSP visual identity guide](assets/brand/README.md) for marks, icons, palette, and component usage.
 
 ## Proof
 
@@ -181,7 +181,7 @@ node --experimental-strip-types src/modules/headless-demo.ts
 - `examples/third-party-module` — a Wasm guest authored as `guest.json` and carrying a v1 release descriptor. Another toolchain can omit `guest.json` and still be checked.
 - `examples/javascript-module` — a self-contained JavaScript ESM v1 release example.
 - `profiles/*.json` — bundled composition pins. A different packaged version refuses the selection. The host does not upgrade.
-- `assets/brand` — CGP logo, platform mark, app icon, favicon, reusable concept icons, design tokens, and UI reference. See [the visual identity guide](assets/brand/README.md).
+- `assets/brand` — CMSP logo, platform mark, app icon, favicon, reusable concept icons, design tokens, and UI reference. See [the visual identity guide](assets/brand/README.md).
 - `docs/adr` — language, slots, and trust decisions.
 - `docs/STATUS.md` — what is real and what is not.
 

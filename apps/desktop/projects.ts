@@ -1,5 +1,5 @@
 /**
- * A CGP project is a directory the user chose. It is not a module id.
+ * A CMSP project is a directory the user chose. It is not a module id.
  * The folder holds project.json and, once the studio writes one, cgp.lock.json.
  * Modules stay empty until the user pins them. This file does not select a scene provider.
  */

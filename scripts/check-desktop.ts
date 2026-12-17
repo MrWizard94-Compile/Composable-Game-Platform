@@ -81,7 +81,7 @@ if (process.platform === "linux") {
     }
     if (!ready) throw new Error("openbox did not claim the X display within 5s.");
     process.env.CGP_DESKTOP_WM = "1";
-    console.log("CGP desktop window manager: openbox");
+    console.log("CMSP desktop window manager: openbox");
   }
 }
 process.on("exit", () => windowManager?.kill());
@@ -114,7 +114,7 @@ try {
   await page.waitForSelector(".nav-button", { timeout: 30000 });
   await page.waitForFunction(() => typeof (window as Window & { __cgpDesktopShutdownComposition?: unknown }).__cgpDesktopShutdownComposition === "function");
   const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle() ?? "");
-  assert.match(title, /CGP/);
+  assert.match(title, /CMSP/);
   const menus = await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu()?.items ?? [];
     const file = items.find((item) => item.label === "File");
@@ -139,7 +139,7 @@ try {
     if (!hook?.exerciseWindow) throw new Error("Desktop window exercise is missing.");
     return hook.exerciseWindow();
   });
-  console.log("CGP desktop content fit: " + JSON.stringify(exercised));
+  console.log("CMSP desktop content fit: " + JSON.stringify(exercised));
   assert.deepEqual([exercised.width, exercised.height], [exercised.targetWidth, exercised.targetHeight], JSON.stringify(exercised));
   if (Math.floor(exercised.work.width - exercised.frameWidth) >= 1100 && Math.floor(exercised.work.height - exercised.frameHeight) >= 720) {
     assert.deepEqual([exercised.width, exercised.height], [1100, 720], "The display can fit 1100x720. " + JSON.stringify(exercised));
@@ -163,7 +163,7 @@ try {
   assert.equal(status.profilePath, alpha.profilePath);
   const shot = join(evidence, "studio-" + process.platform + ".png");
   await page.screenshot({ path: shot });
-  console.log("CGP desktop screenshot: " + shot);
+  console.log("CMSP desktop screenshot: " + shot);
   await app.evaluate(async (_electron, directory) => {
     const hook = (globalThis as { __cgpTest?: { openProject: (dir: string) => Promise<void> } }).__cgpTest;
     if (!hook) throw new Error("Desktop project hook is missing.");
@@ -188,7 +188,7 @@ try {
   });
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.close(); });
   assert.equal(await exitCode, 0);
-  console.log("CGP desktop window check passed. Screenshot: " + shot);
+  console.log("CMSP desktop window check passed. Screenshot: " + shot);
   windowManager?.kill();
 } catch (error) {
   console.error(error);

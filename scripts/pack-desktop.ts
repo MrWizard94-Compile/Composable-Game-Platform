@@ -37,11 +37,11 @@ mkdirSync(resolve(stage, "node_modules"), { recursive: true });
 cpSync(resolve(root, "node_modules/esbuild"), resolve(stage, "node_modules/esbuild"), { recursive: true });
 cpSync(resolve(root, "node_modules/@esbuild"), resolve(stage, "node_modules/@esbuild"), { recursive: true });
 writeFileSync(resolve(stage, "package.json"), JSON.stringify({
-  name: "cgp",
-  productName: "CGP",
+  name: "cmsp",
+  productName: "CMSP",
   private: true,
   version: "0.5.0",
-  description: "Composable Game Platform desktop shell",
+  description: "Composable Modularized Software Platform desktop shell",
   author: { name: "Wizard Productions AI Studio" },
   main: "dist/desktop/main.cjs",
   type: "module",
@@ -50,8 +50,8 @@ writeFileSync(resolve(stage, "package.json"), JSON.stringify({
 }, null, 2) + "\n");
 writeFileSync(resolve(stage, "electron-builder.yml"), `
 appId: net.wpaistudio.cgp
-productName: CGP
-executableName: CGP
+productName: CMSP
+executableName: CMSP
 copyright: ${JSON.stringify(CGP_WINDOWS_COPYRIGHT)}
 asar: false
 npmRebuild: false
@@ -77,17 +77,17 @@ win:
   # Resource editing writes the icon and version. It is not code signing.
   # No certificate is configured, so the binaries stay unsigned.
 portable:
-  artifactName: CGP-portable.exe
+  artifactName: CMSP-portable.exe
 nsis:
-  artifactName: CGP-setup.exe
+  artifactName: CMSP-setup.exe
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   allowElevation: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: CGP
-  uninstallDisplayName: CGP
+  shortcutName: CMSP
+  uninstallDisplayName: CMSP
   deleteAppDataOnUninstall: false
 linux:
   icon: assets/brand/icon.png
@@ -137,7 +137,7 @@ if (existsSync(unpacked)) {
   console.log("Windows package contains the shell, studio server, icon, and esbuild.");
 }
 
-const unpackedExe = resolve(output, "win-unpacked", "CGP.exe");
+const unpackedExe = resolve(output, "win-unpacked", "CMSP.exe");
 if (existsSync(unpackedExe)) assertEditedExecutable(unpackedExe);
 
 const sums: string[] = [];
@@ -150,44 +150,44 @@ if (existsSync(output)) {
 }
 if (sums.length > 0) writeFileSync(resolve(output, "SHA256SUMS"), sums.sort().join("\n") + "\n");
 writeFileSync(resolve(output, "build-provenance.json"), JSON.stringify({
-  product: "CGP",
+  product: "CMSP",
   version: "0.5.0",
   electron: "45.6.1",
   signed: false,
   unsigned: true,
   resourceEditing: true,
   source: spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim(),
-  fileDescription: "CGP",
+  fileDescription: "CMSP",
   legalCopyright: CGP_WINDOWS_COPYRIGHT,
   note: "No code-signing certificate was used. Icon and version metadata are resource edits, not a signature. An executable existing here is not evidence that it launched.",
 }, null, 2) + "\n");
 writeFileSync(resolve(output, "INSTALL.txt"), [
-  "CGP 0.5.0 unsigned Windows build",
+  "CMSP 0.5.0 unsigned Windows build",
   "",
   "These binaries are not code-signed. The icon and version resources are edits, not a signature.",
-  "FileDescription and ProductName are both CGP. The long description is LegalCopyright.",
+  "FileDescription and ProductName are both CMSP. The long description is LegalCopyright.",
   "A file in this folder is not evidence that the application launched, installed, or uninstalled.",
   "",
   "Portable",
-  "  Run CGP-portable.exe. It does not install.",
+  "  Run CMSP-portable.exe. It does not install.",
   "  Remove it by deleting that file. Settings and the content store stay in the Electron user-data folder until that folder is deleted.",
   "",
   "Installer",
-  "  Run CGP-setup.exe. The wizard asks for a directory. It is a per-user install unless you elevate.",
-  "  The installer creates a Start Menu shortcut named CGP when the machine allows shortcuts.",
-  "  Remove CGP from Windows Settings, Apps, or run Uninstall CGP.exe in the install directory.",
+  "  Run CMSP-setup.exe. The wizard asks for a directory. It is a per-user install unless you elevate.",
+  "  The installer creates a Start Menu shortcut named CMSP when the machine allows shortcuts.",
+  "  Remove CMSP from Windows Settings, Apps, or run Uninstall CMSP.exe in the install directory.",
   "  Uninstall does not delete the user-data folder.",
   "",
   "Windows CI uses a silent install into a path with no spaces. The /D switch is last and is not quoted:",
-  "  CGP-setup.exe /S /D=C:\\path-without-spaces",
-  "  Uninstall CGP.exe /S",
+  "  CMSP-setup.exe /S /D=C:\\path-without-spaces",
+  "  Uninstall CMSP.exe /S",
   "That sequence is not physical acceptance on a Human Director machine.",
   "",
   "Checksums are SHA256SUMS. The source commit is build-provenance.json.",
   "",
 ].join("\n"));
 writeFileSync(resolve(output, "NOTICES.txt"), [
-  "CGP desktop build notices",
+  "CMSP desktop build notices",
   "",
   "These binaries are unsigned. Resource editing (icon and version) is not code signing.",
   "An executable file is not evidence that the application launched, installed, or uninstalled.",
@@ -196,7 +196,7 @@ writeFileSync(resolve(output, "NOTICES.txt"), [
   "electron-builder 26.18.0 — MIT License — https://github.com/electron-userland/electron-builder",
   "esbuild 0.28.2 — MIT License — https://github.com/evanw/esbuild",
   "",
-  "CGP application source is covered by the LICENSE file in the Composable Game Platform repository.",
+  "CMSP application source is covered by the LICENSE file in the Composable Modularized Software Platform repository.",
   "No project license was changed to produce this build.",
   "",
 ].join("\n"));
@@ -205,7 +205,7 @@ console.log("Desktop pack files are in " + output);
 function assertEditedExecutable(exePath: string): void {
   try {
     const identity = assertCgpWindowsExecutable(readFileSync(exePath), readFileSync(resolve(root, "assets/brand/icon.ico")));
-    console.log("Unsigned " + identity.machine + " executable has CGP VERSIONINFO and icon resources. It is not signed.");
+    console.log("Unsigned " + identity.machine + " executable has CMSP VERSIONINFO and icon resources. It is not signed.");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     mkdirSync(output, { recursive: true });

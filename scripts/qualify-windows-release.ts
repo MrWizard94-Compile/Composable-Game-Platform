@@ -1,5 +1,5 @@
 /**
- * Checks a downloaded CGP-windows artifact before a development prerelease.
+ * Checks a downloaded CMSP-windows artifact before a development prerelease.
  * It recomputes SHA-256, reads provenance, and requires the smoke and install records.
  * It does not sign anything and it does not publish.
  */
@@ -34,7 +34,7 @@ export function qualifyWindowsRelease(directory: string, expectedSha: string): v
     const actual = createHash("sha256").update(readFileSync(join(directory, name))).digest("hex");
     if (actual !== match[1]) throw new Error("SHA-256 mismatch for " + name);
   }
-  if (!names.has("CGP-portable.exe") || !names.has("CGP-setup.exe")) {
+  if (!names.has("CMSP-portable.exe") || !names.has("CMSP-setup.exe")) {
     throw new Error("SHA256SUMS is missing a Windows executable.");
   }
   const smoke = JSON.parse(readFileSync(join(directory, "diagnostics/portable/smoke.json"), "utf8")) as { ok?: unknown };
@@ -63,7 +63,7 @@ export function publishedReleaseMatches(qualifiedDirectory: string, publishedDir
     if (!match || !match[1] || !match[2]) throw new Error("SHA256SUMS line is invalid.");
     expected.set(match[2], match[1]);
   }
-  for (const name of ["CGP-portable.exe", "CGP-setup.exe"]) {
+  for (const name of ["CMSP-portable.exe", "CMSP-setup.exe"]) {
     const actual = createHash("sha256").update(readFileSync(join(publishedDirectory, name))).digest("hex");
     if (expected.get(name) !== actual) throw new Error("Published " + name + " does not match SHA256SUMS.");
   }
