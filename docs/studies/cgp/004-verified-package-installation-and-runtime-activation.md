@@ -1,7 +1,7 @@
 # CGP Study 004 — Verified Package Installation and Runtime Activation
 
 **Research date:** 2026-11-16  
-**CGP baseline:** [0a0606133923beea57c44e148a8b9999a02ec171](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/0a0606133923beea57c44e148a8b9999a02ec171)  
+**CGP baseline:** [0a0606133923beea57c44e148a8b9999a02ec171](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/0a0606133923beea57c44e148a8b9999a02ec171)<br>
 **Related research:** CGP Studies 001–003; O3DE Study 002 — ModuleManager and Native Module Lifecycle; OSGi Studies 001 and 003; ADRs 0003, 0010, 0011, 0012, 0017, 0018, and 0019.  
 **Decision status:** Research and proposed design only. This is not an accepted ADR and does not authorize runtime-loading implementation.
 

@@ -65,7 +65,7 @@ const jsDescriptor = JSON.stringify({
   },
 });
 
-describe("CGP module package format v1", () => {
+describe("CMSP module package format v1", () => {
   it("accepts both closed runtime descriptor variants", () => {
     const wasm = validatePackageDescriptor(JSON.parse(wasmDescriptor));
     assert.equal(wasm.ok, true);

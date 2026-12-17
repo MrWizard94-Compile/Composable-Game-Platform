@@ -96,7 +96,7 @@ function classifyNode(version, result) {
       ...base,
       expected: true,
       classification: "executed",
-      note: "This Node is newer than the CGP floor and executed the transpiled async export. Distinct from the expected Node 22 unsupported-jspi result.",
+      note: "This Node is newer than the CMSP floor and executed the transpiled async export. Distinct from the expected Node 22 unsupported-jspi result.",
     };
   }
   if (major > 22 && isJspiMissing(result.error)) {

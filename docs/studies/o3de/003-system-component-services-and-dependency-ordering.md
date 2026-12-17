@@ -203,6 +203,6 @@ CGP already has a versioned, module-level capability and Slot graph. The best le
 
 ### CGP source at comparison baseline
 
-- [host.ts — composition graph, provider resolution, and ordering](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/host.ts)
-- [manifest.ts — capabilities and Slot contract declarations](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/manifest.ts)
-- [profile.ts — exact module-version pins](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/profile.ts)
+- [host.ts — composition graph, provider resolution, and ordering](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/host.ts)
+- [manifest.ts — capabilities and Slot contract declarations](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/manifest.ts)
+- [profile.ts — exact module-version pins](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/3ad9e3bb33e6b8bb046f8544523d21d0e96ee996/src/foundations/profile.ts)

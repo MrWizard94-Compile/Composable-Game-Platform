@@ -1,8 +1,8 @@
 # CGP Package Architecture Review 001 — Cross-Study Decision Map and Implementation Boundary
 
 **Research date:** 2026-11-15  
-**Documentation baseline:** [245abcaea541a99506d5a92279b04eecf311f62d](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/245abcaea541a99506d5a92279b04eecf311f62d)  
-**Implementation baseline:** [c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c). The intervening commits add documentation only; no Foundations implementation changed.  
+**Documentation baseline:** [245abcaea541a99506d5a92279b04eecf311f62d](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/245abcaea541a99506d5a92279b04eecf311f62d)<br>
+**Implementation baseline:** [c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c). The intervening commits add documentation only; no Foundations implementation changed.<br>
 **Inputs reviewed:** CGP Studies 001–003; Cross-Architecture Synthesis 001; ADRs 0001, 0003, 0007, 0008, 0010–0014; package discovery, profile resolution, host fingerprint, save compatibility, backend, and status documentation.  
 **Decision status:** Cross-study architecture review and ADR preparation. This document is not an accepted ADR and does not authorize implementation.
 

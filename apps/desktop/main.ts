@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { defaultSettings, runShutdown, settingsError, type DesktopSettings } from "./lifecycle.ts";
+import { desktopProfile } from "./profile.ts";
 import { exerciseDesktopWindow } from "./window-exercise.ts";
 import { openPlayerWindow } from "../player/host.ts";
 import {
@@ -27,7 +28,7 @@ const smoke = process.env.CGP_DESKTOP_SMOKE === "1";
 const e2e = process.env.CGP_DESKTOP_E2E === "1";
 
 function desktopLog(message: string): void {
-  const dir = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
+  const dir = process.env.CMSP_DESKTOP_USER_DATA || process.env.CGP_DESKTOP_USER_DATA;
   if (!dir) return;
   try {
     mkdirSync(dir, { recursive: true });
@@ -38,7 +39,7 @@ function desktopLog(message: string): void {
 }
 
 function writeSmoke(value: unknown): void {
-  const dir = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
+  const dir = process.env.CMSP_DESKTOP_USER_DATA || process.env.CGP_DESKTOP_USER_DATA;
   if (!dir) return;
   try {
     mkdirSync(dir, { recursive: true });
@@ -51,13 +52,8 @@ function writeSmoke(value: unknown): void {
 desktopLog("execPath " + process.execPath);
 desktopLog("smoke " + String(smoke) + " sandboxSwitch " + String(process.env.CGP_DESKTOP_NO_SANDBOX === "1"));
 
-// Keep the existing profile across a productName change. Explicit test roots take priority.
-const profile = process.env.CMSP_DESKTOP_USER_DATA ?? process.env.CGP_DESKTOP_USER_DATA;
+const profile = desktopProfile(app.getPath("appData"), app.isPackaged, process.env);
 if (profile) app.setPath("userData", profile);
-else if (app.isPackaged) {
-  const legacyProfile = join(app.getPath("appData"), "CGP");
-  if (existsSync(legacyProfile)) app.setPath("userData", legacyProfile);
-}
 app.setName("CMSP");
 
 if (!e2e && !smoke && !app.requestSingleInstanceLock()) app.quit();

@@ -3,7 +3,7 @@
 **Research date:** 2026-11-14  
 **External project:** Bevy  
 **Upstream source revision inspected:** [7ea4827e16d5d50d48e22d9a249c554ad073f38a](https://github.com/bevyengine/bevy/commit/7ea4827e16d5d50d48e22d9a249c554ad073f38a) (main; workspace version 0.20.0-dev)  
-**CGP comparison baseline:** [1639cf969c98af03f398dfbabaa34d5ee7a4ab90](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/1639cf969c98af03f398dfbabaa34d5ee7a4ab90)
+**CGP comparison baseline:** [1639cf969c98af03f398dfbabaa34d5ee7a4ab90](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/1639cf969c98af03f398dfbabaa34d5ee7a4ab90)
 
 ## Purpose
 

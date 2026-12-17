@@ -221,7 +221,7 @@ async function buildJavaScriptArtifact(source: string, output: string): Promise<
         builder.onResolve({ filter: /.*/ }, (args) => {
           if (args.kind === "entry-point") return undefined;
           if (args.kind === "dynamic-import") {
-            return { errors: [{ text: "Dynamic imports are not permitted in a CGP v1 release." }] };
+            return { errors: [{ text: "Dynamic imports are not permitted in a CMSP v1 release." }] };
           }
           if (isBuiltin(args.path) || BUILTIN_NODE_SPECIFIERS.has(args.path)) {
             if (args.path.startsWith("node:")) return { path: args.path, external: true };

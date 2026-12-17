@@ -2,7 +2,7 @@
 
 **Research date:** 2026-11-14  
 **Subject:** WebAssembly Component Model, WIT, Canonical ABI, resources, async, and runtime portability  
-**CGP comparison baseline:** [4003955c2328569ae365a2c873c856eed4342bbd](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/4003955c2328569ae365a2c873c856eed4342bbd)  
+**CGP comparison baseline:** [4003955c2328569ae365a2c873c856eed4342bbd](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/4003955c2328569ae365a2c873c856eed4342bbd)<br>
 **Related study:** [001 — Component host and capability model](001-component-host-and-capability-model.md)
 
 ## Purpose and decision boundary

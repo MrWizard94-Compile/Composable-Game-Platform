@@ -1,7 +1,7 @@
 package cgp:slot-probe@0.1.0;
 
-/// Typed service surface for one CGP service Slot.
-/// The WIT package version is not a CGP module id, module version, or composition id.
+/// Typed service surface for one CMSP service Slot.
+/// The WIT package version is not a CMSP module id, module version, or composition id.
 interface meter {
     record reading {
         value: s32,
@@ -29,7 +29,7 @@ interface registry {
     contributions: func() -> list<contribution>;
 }
 
-/// Composition-scoped pass. WIT ownership is not CGP authorization.
+/// Composition-scoped pass. WIT ownership is not CMSP authorization.
 interface passes {
     resource pass {
         id: func() -> string;
@@ -37,7 +37,7 @@ interface passes {
         composition: func() -> string;
     }
     /// Guest-side live count, including handles the host has not consumed.
-    /// This is an observation for the prototype, not a CGP capability.
+    /// This is an observation for the prototype, not a CMSP capability.
     live: func() -> s32;
     issue: func(module-id: string, composition: string) -> pass;
     /// Borrow lasts for this call. The result is an owned string, not the handle.

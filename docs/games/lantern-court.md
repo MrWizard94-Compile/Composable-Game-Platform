@@ -1,6 +1,6 @@
 # Lantern Court
 
-Lantern Court is CGP's first playable reference game. It is not a Foundations feature. Foundations still do not know what a player, a wall, or a win is.
+Lantern Court is CMSP's first playable reference game. It is not a Foundations feature. Foundations still do not know what a player, a wall, or a win is.
 
 ## Mission
 

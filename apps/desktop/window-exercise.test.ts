@@ -174,3 +174,29 @@ class WorkAreaZoomWindow extends MinimumWindow {
     this.maximized = outerWidth === 1024 && outerHeight === 677;
   }
 }
+
+import { desktopProfile } from "./profile.ts";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("CMSP selects existing desktop profiles without moving data or overriding explicit roots", () => {
+  const root = mkdtempSync(join(tmpdir(), "cmsp-profiles-"));
+  try {
+    for (const packaged of [true, false]) {
+      assert.equal(desktopProfile(root, packaged, {}), undefined);
+      const previous = join(root, packaged ? "CGP" : "composable-game-platform");
+      mkdirSync(previous);
+      const sentinel = join(previous, "settings.json");
+      writeFileSync(sentinel, "{}");
+      assert.equal(desktopProfile(root, packaged, {}), previous);
+      assert.equal(desktopProfile(root, packaged, { CGP_DESKTOP_USER_DATA: "older" }), "older");
+      assert.equal(desktopProfile(root, packaged, {
+        CGP_DESKTOP_USER_DATA: "older", CMSP_DESKTOP_USER_DATA: "newer",
+      }), "newer");
+      assert.equal(readFileSync(sentinel, "utf8"), "{}");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

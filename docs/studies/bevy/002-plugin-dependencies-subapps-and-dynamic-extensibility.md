@@ -3,7 +3,7 @@
 **Research date:** 2026-11-14  
 **External project:** Bevy  
 **Upstream source revision inspected:** [7ea4827e16d5d50d48e22d9a249c554ad073f38a](https://github.com/bevyengine/bevy/commit/7ea4827e16d5d50d48e22d9a249c554ad073f38a) (workspace version 0.20.0-dev)  
-**CGP comparison baseline:** [89e5a9245c564aa7c16b4dd651a9efab29f3c9a6](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/89e5a9245c564aa7c16b4dd651a9efab29f3c9a6)
+**CGP comparison baseline:** [89e5a9245c564aa7c16b4dd651a9efab29f3c9a6](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/89e5a9245c564aa7c16b4dd651a9efab29f3c9a6)
 
 ## Purpose
 
@@ -278,7 +278,7 @@ Bevy's hotpatching is not a model for these lifecycle semantics. It does show th
 
 ### CGP comparison baseline
 
-- [CGP commit 89e5a9245c564aa7c16b4dd651a9efab29f3c9a6](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/89e5a9245c564aa7c16b4dd651a9efab29f3c9a6)
+- [CGP commit 89e5a9245c564aa7c16b4dd651a9efab29f3c9a6](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/89e5a9245c564aa7c16b4dd651a9efab29f3c9a6)
 - [ADR 0002 — Manifests, Slots, and Resolution](../../adr/0002-manifest-slots-and-resolution.md)
 - [ADR 0003 — Execution, Trust, and Lifecycle](../../adr/0003-execution-trust-and-lifecycle.md)
 - [ADR 0015 — Caller-Driven Simulation Steps](../../adr/0015-deterministic-steps.md)

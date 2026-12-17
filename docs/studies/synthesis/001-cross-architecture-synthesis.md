@@ -1,7 +1,7 @@
 # CGP Architecture Synthesis 001 — Cross-Architecture Findings and Design Boundaries
 
 **Research date:** 2026-11-15  
-**CGP comparison baseline:** [4b87d37084a7c5b30fa642763edc5e497452d6d3](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/4b87d37084a7c5b30fa642763edc5e497452d6d3)  
+**CGP comparison baseline:** [4b87d37084a7c5b30fa642763edc5e497452d6d3](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/4b87d37084a7c5b30fa642763edc5e497452d6d3)<br>
 **Studies synthesized:** O3DE 001–003; Bevy 001–003; wasmCloud 001–002; Extism 001–002; OSGi 001–003.  
 **Decision status:** Research synthesis only. No architecture decision, ADR amendment, or implementation change is authorized by this document.
 

@@ -6,7 +6,7 @@
 **JavaScript Host SDK revision:** [bec25c60d0ad32ce06d3934563fd8560f486f323](https://github.com/extism/js-sdk/commit/bec25c60d0ad32ce06d3934563fd8560f486f323)  
 **JavaScript PDK revision:** [beacc9ad9e6bac6250143980b669d2e6c68aaa18](https://github.com/extism/js-pdk/commit/beacc9ad9e6bac6250143980b669d2e6c68aaa18)  
 **Rust PDK revision:** [17429445a32ee4ab5c61f36c4866de555fc024fb](https://github.com/extism/rust-pdk/commit/17429445a32ee4ab5c61f36c4866de555fc024fb)  
-**CGP comparison baseline:** [2777971d99b5dfaa26f2e7898ba6b11f471c99de](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/2777971d99b5dfaa26f2e7898ba6b11f471c99de)
+**CGP comparison baseline:** [2777971d99b5dfaa26f2e7898ba6b11f471c99de](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/2777971d99b5dfaa26f2e7898ba6b11f471c99de)
 
 ## Purpose
 

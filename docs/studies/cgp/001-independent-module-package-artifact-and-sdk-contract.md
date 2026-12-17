@@ -1,7 +1,7 @@
 # CGP Study 001 — Independent Module Package, Artifact, and SDK Contract
 
 **Research date:** 2026-11-15  
-**CGP baseline:** [7b3a1719e81a8db3388cd27a9cd76376425b4dcc](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/7b3a1719e81a8db3388cd27a9cd76376425b4dcc)  
+**CGP baseline:** [7b3a1719e81a8db3388cd27a9cd76376425b4dcc](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/7b3a1719e81a8db3388cd27a9cd76376425b4dcc)<br>
 **Related research:** O3DE Study 001 — Gems, Packaging, and Distribution; wasmCloud Studies 001–002; Extism Studies 001–002; CGP Architecture Synthesis 001.  
 **Decision status:** Proposed package and authoring contract for review. This is not an accepted ADR and does not authorize implementation or publication.
 

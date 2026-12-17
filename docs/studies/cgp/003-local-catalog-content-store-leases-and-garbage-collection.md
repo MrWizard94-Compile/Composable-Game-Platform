@@ -1,7 +1,7 @@
 # CGP Study 003 — Local Catalog, Content Store, Leases, and Garbage Collection
 
 **Research date:** 2026-11-15  
-**CGP baseline:** [c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c)  
+**CGP baseline:** [c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/c9062eb0bf9a970b22d682ae80ff4fd0b1c7128c)<br>
 **Related research:** CGP Study 001 — Independent Module Package, Artifact, and SDK Contract; CGP Study 002 — Package Identity, Reproducible Archives, and Lock Semantics; Cross-architecture Synthesis 001; O3DE Study 001 — Gems, Packaging, and Distribution.  
 **Decision status:** Proposed local package lifecycle and catalog contract. This is not an accepted ADR and does not authorize implementation, database selection, or remote distribution.
 

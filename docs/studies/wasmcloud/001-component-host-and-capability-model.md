@@ -4,7 +4,7 @@
 **External project:** wasmCloud  
 **Architecture studied:** wasmCloud v2  
 **Upstream source revision:** [eea4b0dba926e5c71012f8babb248110007d0fba](https://github.com/wasmCloud/wasmCloud/commit/eea4b0dba926e5c71012f8babb248110007d0fba)  
-**CGP comparison baseline:** [e6128a26ea41d09dbabb64bb7f48a1eb127e274e](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/e6128a26ea41d09dbabb64bb7f48a1eb127e274e)
+**CGP comparison baseline:** [e6128a26ea41d09dbabb64bb7f48a1eb127e274e](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/e6128a26ea41d09dbabb64bb7f48a1eb127e274e)
 
 ## Purpose
 
@@ -245,12 +245,12 @@ CGP's WebAssembly guest ABI is intentionally smaller and different from WIT:
 CGP also has a cross backend: a composition can execute WebAssembly guests in the isolate while JavaScript hooks use the trusted in-process backend. This is not equivalent to wasmCloud's WIT Component Model linking, and the JavaScript half remains trusted, unbounded host code.
 
 Sources:
-- [CGP backend contract](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/backend.ts)
-- [CGP WebAssembly isolate](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/wasm-isolate.ts)
-- [CGP guest runtime](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/wasm-guest-runtime.mjs)
-- [CGP ABI](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/abi.ts)
-- [CGP cross backend](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/cross-backend.ts)
-- [CGP manifest](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/manifest.ts)
+- [CGP backend contract](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/backend.ts)
+- [CGP WebAssembly isolate](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/wasm-isolate.ts)
+- [CGP guest runtime](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/wasm-guest-runtime.mjs)
+- [CGP ABI](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/abi.ts)
+- [CGP cross backend](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/cross-backend.ts)
+- [CGP manifest](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/e6128a26ea41d09dbabb64bb7f48a1eb127e274e/src/foundations/manifest.ts)
 
 ## 8. Transferable lessons for CGP
 

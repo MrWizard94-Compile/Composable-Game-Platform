@@ -454,7 +454,7 @@ That question is the remaining gate for the milestone in section 12. The shape o
 
 ## 15. Sources and revisions
 
-CGP baseline: [`f85ccbbea2b7a2872dce2b1abf17781438f75560`](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/f85ccbbea2b7a2872dce2b1abf17781438f75560), 2026-11-20.
+CGP baseline: [`f85ccbbea2b7a2872dce2b1abf17781438f75560`](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/f85ccbbea2b7a2872dce2b1abf17781438f75560), 2026-11-20.
 
 External revisions fetched 2026-11-20:
 

@@ -1,7 +1,7 @@
 # CGP Study 005 — Wasm Activation Snapshot Contract
 
 **Research date:** 2026-11-16  
-**CGP baseline:** [29a3d3b4d80f60bce4934c13d20dfc2badcf6910](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/29a3d3b4d80f60bce4934c13d20dfc2badcf6910)  
+**CGP baseline:** [29a3d3b4d80f60bce4934c13d20dfc2badcf6910](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/29a3d3b4d80f60bce4934c13d20dfc2badcf6910)<br>
 **Related research:** CGP Studies 001–004; O3DE Study 002; OSGi Studies 001 and 003; ADRs 0003, 0017, 0018, and 0019.  
 **Decision status:** Proposed activation input contract and test plan only. No accepted ADR or runtime implementation is changed by this study.
 

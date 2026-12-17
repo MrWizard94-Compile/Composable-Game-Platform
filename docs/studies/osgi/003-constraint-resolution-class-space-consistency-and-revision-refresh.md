@@ -4,7 +4,7 @@
 **Normative baseline:** OSGi Core Release 8 (latest final release located for this study); Release 9 is listed as a development draft  
 **Implementation examined:** Eclipse Equinox  
 **Equinox source revision:** [1200da8f6e7ea3ffa049aaf8ffe9967ba1954327](https://github.com/eclipse-equinox/equinox/commit/1200da8f6e7ea3ffa049aaf8ffe9967ba1954327)  
-**CGP comparison baseline:** [d24266e79a91036f0e08b66c2a3040f0326d6dbb](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/d24266e79a91036f0e08b66c2a3040f0326d6dbb)  
+**CGP comparison baseline:** [d24266e79a91036f0e08b66c2a3040f0326d6dbb](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/d24266e79a91036f0e08b66c2a3040f0326d6dbb)<br>
 **Related studies:** [001 — Bundle lifecycle, service registry, and dynamic modularity](001-bundle-lifecycle-services-and-dynamic-modularity.md); [002 — Declarative Services, dynamic binding, and concurrency](002-declarative-services-dynamic-binding-and-concurrency.md)
 
 ## Purpose and decision boundary

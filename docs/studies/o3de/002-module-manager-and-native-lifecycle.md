@@ -177,4 +177,4 @@ No CGP implementation change is proposed by this study.
 
 ### CGP source at comparison baseline
 
-- [CGP host lifecycle and composition](https://github.com/MrWizard94-Compile/Composable-Game-Platform/blob/37739db60e77e69369e002bfa5d54ce4159c2438/src/foundations/host.ts)
+- [CGP host lifecycle and composition](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/blob/37739db60e77e69369e002bfa5d54ce4159c2438/src/foundations/host.ts)

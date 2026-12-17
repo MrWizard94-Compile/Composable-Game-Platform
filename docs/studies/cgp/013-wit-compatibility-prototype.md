@@ -26,7 +26,7 @@ Three different things happened in this prototype:
 
 Firefox 157 is the browser Playwright 1.64.0 installs. In the authoring sandbox it did not start. That process lacks `libgtk-3.so.0`, `libgdk-3.so.0`, `libXcursor.so.1`, `libpangocairo-1.0.so.0`, `libcairo-gobject.so.2`, and `libgdk_pixbuf-2.0.so.0`, and this sandbox cannot install them. WebKit also failed to launch there, on `libgtk-4` and `libgstreamer`. WebKit is not a tested runtime. No WebKit result is claimed.
 
-GitHub Actions run [44721221639](https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/44721221639) is a different machine. It installed Playwright's browser libraries and ran the same synchronous conformance page. The log records `"runtime": "firefox"` with `"pass": true`, alongside passing Wasmtime, Node jco, and Chromium reports. That Firefox executed the jco-transpiled JavaScript and core Wasm. It did not execute the component binary. The job's measure step also launched Firefox. Those CI timings are not in `measurements.json`.
+GitHub Actions run [44721221639](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/actions/runs/44721221639) is a different machine. It installed Playwright's browser libraries and ran the same synchronous conformance page. The log records `"runtime": "firefox"` with `"pass": true`, alongside passing Wasmtime, Node jco, and Chromium reports. That Firefox executed the jco-transpiled JavaScript and core Wasm. It did not execute the component binary. The job's measure step also launched Firefox. Those CI timings are not in `measurements.json`.
 
 ## 3. Pinned toolchain
 

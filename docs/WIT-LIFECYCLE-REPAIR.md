@@ -4,7 +4,7 @@ Candidate base: `e866cc97c0323f827bf634b0d9a2885329ffd889`.
 
 ## Observed evidence
 
-Cancelled run [49260379601](https://github.com/MrWizard94-Compile/Composable-Game-Platform/actions/runs/49260379601), job 151552557478, completed its build at 10:04:49 UTC and printed a passing conformance report at 10:05:21 UTC for Wasmtime, Node JCO, Chromium and Firefox. No async report followed. Cancellation at 10:51:04 UTC terminated npm, shell, Node and chrome-headless-shell processes. The previous main run completed the combined step in about 270 seconds. This is a stall in the async stage, not R3's regression suite (367/367 and focused 14/14 passed).
+Cancelled run [49260379601](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/actions/runs/49260379601), job 151552557478, completed its build at 10:04:49 UTC and printed a passing conformance report at 10:05:21 UTC for Wasmtime, Node JCO, Chromium and Firefox. No async report followed. Cancellation at 10:51:04 UTC terminated npm, shell, Node and chrome-headless-shell processes. The previous main run completed the combined step in about 270 seconds. This is a stall in the async stage, not R3's regression suite (367/367 and focused 14/14 passed).
 
 The async runner awaited HTTP server closure before closing Chromium. An outstanding response can prevent server.close from settling, leaving the browser open. Other browser runners attempted server cleanup only after successful browser.close, and server startup lacked an error rejection. These are concrete lifecycle defects, not definitive attribution of the precise cancelled operation; no trace inside that operation was recorded.
 

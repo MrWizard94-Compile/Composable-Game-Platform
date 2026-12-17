@@ -4,7 +4,7 @@
 **External project:** Extism  
 **Core runtime revision:** [051b765bb6abe4fe95d5e4f489f03ad7b137edbc](https://github.com/extism/extism/commit/051b765bb6abe4fe95d5e4f489f03ad7b137edbc)  
 **JavaScript SDK revision:** [bec25c60d0ad32ce06d3934563fd8560f486f323](https://github.com/extism/js-sdk/commit/bec25c60d0ad32ce06d3934563fd8560f486f323)  
-**CGP comparison baseline:** [d7871d06dcc8264d25e63922acdf42ea3485c482](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/d7871d06dcc8264d25e63922acdf42ea3485c482)
+**CGP comparison baseline:** [d7871d06dcc8264d25e63922acdf42ea3485c482](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/d7871d06dcc8264d25e63922acdf42ea3485c482)
 
 ## Purpose and evidence boundary
 

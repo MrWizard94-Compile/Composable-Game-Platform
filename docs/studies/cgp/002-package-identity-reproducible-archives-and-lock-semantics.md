@@ -1,7 +1,7 @@
 # CGP Study 002 — Package Identity, Reproducible Archives, and Lock Semantics
 
 **Research date:** 2026-11-15  
-**CGP baseline:** [d2e1a830997d0e992bff5e16a63bd9ecc0cbcdb1](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/d2e1a830997d0e992bff5e16a63bd9ecc0cbcdb1)  
+**CGP baseline:** [d2e1a830997d0e992bff5e16a63bd9ecc0cbcdb1](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/d2e1a830997d0e992bff5e16a63bd9ecc0cbcdb1)<br>
 **Related research:** CGP Study 001 — Independent Module Package, Artifact, and SDK Contract; Cross-architecture Synthesis 001; O3DE Study 001 — Gems, Packaging, and Distribution.  
 **Decision status:** Proposed identity and acquisition contract for review. This is not an accepted ADR and does not authorize implementation, publication, or a particular archive format.
 

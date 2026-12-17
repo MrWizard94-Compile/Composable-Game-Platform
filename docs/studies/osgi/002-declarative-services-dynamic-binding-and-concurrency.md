@@ -5,7 +5,7 @@
 **Core service model:** [OSGi Core Release 8 — Service Layer](https://docs.osgi.org/specification/osgi.core/8.0.0/framework.service.html)  
 **Implementation examined:** [Apache Felix Declarative Services](https://github.com/apache/felix-dev/tree/master/scr)  
 **Felix source revision:** [286739e356c69badf698f0f735b30607bec4f25e](https://github.com/apache/felix-dev/commit/286739e356c69badf698f0f735b30607bec4f25e)  
-**CGP comparison baseline:** [8d28d79bbb85e8071d04645bd995e219c2ab6d02](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/8d28d79bbb85e8071d04645bd995e219c2ab6d02)
+**CGP comparison baseline:** [8d28d79bbb85e8071d04645bd995e219c2ab6d02](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/8d28d79bbb85e8071d04645bd995e219c2ab6d02)
 
 ## Purpose and evidence boundary
 

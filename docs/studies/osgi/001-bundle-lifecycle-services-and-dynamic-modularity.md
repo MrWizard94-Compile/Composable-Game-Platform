@@ -5,7 +5,7 @@
 **Companion specification:** [OSGi Compendium Release 8 — Declarative Services 1.5](https://docs.osgi.org/specification/osgi.cmpn/8.0.0/)  
 **Implementation examined:** [Eclipse Equinox](https://github.com/eclipse-equinox/equinox)  
 **Equinox source revision:** [1200da8f6e7ea3ffa049aaf8ffe9967ba1954327](https://github.com/eclipse-equinox/equinox/commit/1200da8f6e7ea3ffa049aaf8ffe9967ba1954327)  
-**CGP comparison baseline:** [37e3191f268d281a4163107f5e5d2498d4a77fa8](https://github.com/MrWizard94-Compile/Composable-Game-Platform/commit/37e3191f268d281a4163107f5e5d2498d4a77fa8)
+**CGP comparison baseline:** [37e3191f268d281a4163107f5e5d2498d4a77fa8](https://github.com/MrWizard94-Compile/Composable-Modularized-Software-Platform/commit/37e3191f268d281a4163107f5e5d2498d4a77fa8)
 
 ## Purpose and evidence boundary
 
