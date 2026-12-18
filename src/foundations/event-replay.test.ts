@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { replayLatest } from "./event-replay.ts";
+import { replayLatest, replayLive } from "./event-replay.ts";
 
 test("retains replacements and zero values in an immutable observation", () => {
   const source = Uint8Array.of(1,0,0, 2,255,255, 1,0,1);
@@ -21,4 +21,16 @@ test("empty, maximum and invalid frame boundaries", () => {
   assert.equal(replayLatest(new Uint8Array(384), Uint8Array.of(1,0,0,0)).length, 128);
   for (const n of [1,2,383,385,387])
     assert.throws(() => replayLatest(new Uint8Array(n), Uint8Array.of(1)));
+});
+
+test("live mode rejects resurrection and separates deletion from zero", () => {
+  const deleted = Uint8Array.of(5,0,0, 5,255,255);
+  const log = replayLive(deleted, Uint8Array.of(2));
+  assert.equal(log[1].previous, 0);
+  assert.throws(() => replayLive(deleted, Uint8Array.of(2,5,0,0)));
+  assert.throws(() => replayLive(deleted, Uint8Array.of(1,5,255,255)));
+  assert.equal(replayLatest(deleted, Uint8Array.of(1,5,255,255))[1].value, 65535);
+  const next = replayLive(Uint8Array.of(...deleted, 5,255,255, 5,0,0), Uint8Array.of(2,5,0,0));
+  assert.equal(next[2].previous, null);
+  assert.equal(next[3].previous, null);
 });
