@@ -42,3 +42,25 @@ function replay(events: Uint8Array, terminal: Uint8Array, status: 1 | 2): readon
   }
   return Object.freeze(timeline);
 }
+
+/** Check every logical frame against its delivery ordinal before projecting.
+ * Status 03 prefixes the canonical history. The terminal uses live status 02.
+ * Callers must authenticate the producer and expected batch separately.
+ */
+export function replayOrdered(packet: Uint8Array, history: Uint8Array,
+                              terminal: Uint8Array): readonly EventRevision[] {
+  if (!(packet instanceof Uint8Array) || !packet.length || packet[0] > 128 ||
+      packet.length !== 1 + packet[0] * 4) throw new Error("Invalid delivery shape");
+  if (!(history instanceof Uint8Array) || history[0] !== 3 ||
+      history.length !== 1 + packet[0] * 3) throw new Error("Invalid ordered history");
+  const seen = new Set<number>();
+  for (let offset = 1; offset < packet.length; offset += 4) {
+    const ordinal = packet[offset];
+    if (ordinal >= packet[0] || seen.has(ordinal)) throw new Error("Invalid delivery ordinal");
+    seen.add(ordinal);
+    for (let i = 1; i <= 3; i++) {
+      if (packet[offset + i] !== history[3 * ordinal + i]) throw new Error("History mismatch");
+    }
+  }
+  return replayLive(history.subarray(1), terminal);
+}
