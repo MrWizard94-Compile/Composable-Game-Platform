@@ -67,3 +67,4 @@ export type { ReplacementReview, ReplacementRehearsal } from "./replacement.ts";
 
 export { beginScopedMaintenance } from "./scoped-maintenance.ts";
 export type { ScopedMaintenance, ScopedDrainReport } from "./scoped-maintenance.ts";
+export { replayLatest, type EventRevision } from "./event-replay.ts";
