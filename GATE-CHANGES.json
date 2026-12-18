@@ -8,6 +8,43 @@
       "reason": "Human Director explicitly approved best-effort unqualified macOS compatibility ('Make it so.' after platform proposal). Remove only macOS 15 studio browser, macOS 26 activation and macOS 26 desktop matrix entries and obsolete comment; revise release-note platform statement. Windows/Linux jobs and commands, fail-closed release dependencies and same-SHA checks retained. No native macOS claim.",
       "evidence": "Exact prior head e5873fdd52f9f96ad22e0010ce46e0c5f1ec3970 Foundations run 49462367984: Linux canonical 390/390 and focused 32/32; all Windows/Linux jobs successful, macOS 26 activation/desktop successful, macOS 15 studio cancelled before steps. Aether 49462368017 and WIT 49462368051 succeeded. New exact-head Windows/Linux evidence required. No independent current macOS studio evidence; platform deferred, not passed.",
       "approved_by": "Human Director — explicit platform scope approval in conversation"
+    },
+    {
+      "path": ".github/workflows/aether-cgp-rebuild.yml",
+      "kinds": [
+        "gate-line-removed"
+      ],
+      "reason": "Update the names of two steps. The compiler and live parity commands are identical.",
+      "evidence": "Compare dfbe533 to 8cacaff. Run 50086853680 exercised renamed Windows resources and packaging. Runs 50088321118 and 50088321132 cover the subsequent profile and prototype changes.",
+      "approved_by": "Human Director authorized the full CMSP rename. No gate relaxation authorized or applied."
+    },
+    {
+      "path": ".github/workflows/foundations.yml",
+      "kinds": [
+        "gate-line-removed"
+      ],
+      "reason": "Use CMSP product labels, executable names, release tag prefix and artifacts throughout build, install, comparison and publication. Preserve dependencies, platforms and qualification.",
+      "evidence": "Compare dfbe533 to 8cacaff. Run 50086853680 exercised renamed Windows resources and packaging. Runs 50088321118 and 50088321132 cover the subsequent profile and prototype changes.",
+      "approved_by": "Human Director authorized the full CMSP rename. No gate relaxation authorized or applied."
+    },
+    {
+      "path": "scripts/pe-version.test.ts",
+      "kinds": [
+        "test-removed",
+        "assertion-removed"
+      ],
+      "reason": "Rename the suite and assert the new CMSP file description and product name against the PE resource reader. All mismatch controls remain.",
+      "evidence": "Compare dfbe533 to 8cacaff. Run 50086853680 exercised renamed Windows resources and packaging. Runs 50088321118 and 50088321132 cover the subsequent profile and prototype changes.",
+      "approved_by": "Human Director authorized the full CMSP rename. No gate relaxation authorized or applied."
+    },
+    {
+      "path": "src/packages/package.test.ts",
+      "kinds": [
+        "test-removed"
+      ],
+      "reason": "Change only the suite display name. All package integrity assertions and binary preimages remain identical.",
+      "evidence": "Compare dfbe533 to 8cacaff. Run 50086853680 exercised renamed Windows resources and packaging. Runs 50088321118 and 50088321132 cover the subsequent profile and prototype changes.",
+      "approved_by": "Human Director authorized the full CMSP rename. No gate relaxation authorized or applied."
     }
   ]
 }
